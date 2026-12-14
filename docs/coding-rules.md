@@ -15,15 +15,13 @@
   - Sửa lỗi: `fix/<ten-loi>` (vd: `fix/websocket-auth`)
 - Mọi thay đổi muốn đưa vào `develop` phải tạo **Pull Request** và có **ít nhất 1 thành viên khác Review & Approve**.
 
-### 1.3. Chuẩn Commit Message (Theo mã Task Jira)
-Viết theo đúng cấu trúc gắn mã và tên task trên Jira: `[SW-<số>] <Tên task hoặc nội dung công việc>`
-- Ví dụ:
-  - `[SW-1] Firmware UNO R4 WiFi (Hello World)`
-  - `[SW-2] Dựng Docker, NestJS nhận MQTT & Lưu MongoDB`
-  - `[SW-3] Chạy thử YOLOv8n + ByteTrack đếm qua vạch`
-  - `[SW-4] Dựng khung Web Dashboard & Hiển thị số liệu mẫu`
-  - `[SW-5] Dựng khung Mobile App (Expo) & Test gửi cảnh báo`
-- Nếu có commit sửa lỗi nhỏ hoặc tài liệu ngoài task chính: `[SW-<số>] fix: <mô tả lỗi>` hoặc `[DOC] <nội dung>`.
+### 1.3. Chuẩn Commit Message (Conventional Commits + Mã Task Jira)
+Viết ngắn gọn theo cấu trúc `<type>: [SW-<số>] <Tên task trên Jira / nội dung>`:
+- `feat:` thêm tính năng mới (vd: `feat: [SW-1] Firmware UNO R4 WiFi (Hello World)`)
+- `fix:` sửa lỗi (vd: `fix: [SW-2] Sửa lỗi mất kết nối MQTT`)
+- `docs:` cập nhật tài liệu (vd: `docs: [SW-1] Cập nhật hướng dẫn nối dây`)
+- `refactor:` tối ưu code không đổi tính năng (vd: `refactor: [SW-3] Tách hàm đếm chim qua vạch`)
+- `chore:` cài thư viện, cấu hình Docker, `.gitignore` (vd: `chore: [SW-3] Thêm ultralytics vào requirements.txt`)
 
 ### 1.4. Tuyệt đối KHÔNG commit lên GitHub
 - File chứa mật khẩu / key bí mật: `.env`, `secrets.h` (chỉ commit file mẫu `.env.example`, `secrets.h.example`).

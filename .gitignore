@@ -1,0 +1,44 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+firmware/secrets.h
+**/secrets.h
+
+# Node.js / NestJS / Next.js / React Native
+node_modules/
+dist/
+build/
+.next/
+out/
+.expo/
+.expo-shared/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Python / AI Edge
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite
+*.db
+*.pt
+*.onnx
+*.engine
+*.mp4
+*.avi
+*.mkv
+
+# Embedded / PlatformIO / Arduino
+.pio/
+*.bin
+*.elf
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

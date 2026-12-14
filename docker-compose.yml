@@ -1,0 +1,53 @@
+services:
+  emqx:
+    image: emqx/emqx:5.8.2
+    container_name: swiftletcare-emqx
+    restart: unless-stopped
+    ports:
+      - "1883:1883"   # MQTT TCP
+      - "8083:8083"   # MQTT WebSocket
+      - "18083:18083" # EMQX Dashboard (admin / public)
+    volumes:
+      - emqx_data:/opt/emqx/data
+
+  mongodb:
+    image: mongo:7.0
+    container_name: swiftletcare-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-swiftlet}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-swiftlet_secret}
+    volumes:
+      - mongo_data:/data/db
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: swiftletcare-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-swiftlet_redis}"]
+    volumes:
+      - redis_data:/data
+
+  minio:
+    image: minio/minio:latest
+    container_name: swiftletcare-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # MinIO Console
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-swiftlet_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-swiftlet_minio_secret}
+    volumes:
+      - minio_data:/data
+
+volumes:
+  emqx_data:
+  mongo_data:
+  redis_data:
+  minio_data:

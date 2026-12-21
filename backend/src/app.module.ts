@@ -3,6 +3,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { AuthModule } from './auth/auth.module.js';
+import { HousesModule } from './houses/houses.module.js';
 import { MqttModule } from './mqtt/mqtt.module.js';
 import { TelemetryModule } from './telemetry/telemetry.module.js';
 
@@ -37,6 +39,8 @@ import { TelemetryModule } from './telemetry/telemetry.module.js';
         };
       },
     }),
+    AuthModule,
+    HousesModule,
     TelemetryModule,
     MqttModule,
   ],

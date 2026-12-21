@@ -10,7 +10,11 @@ import { Model } from 'mongoose';
 import { CreateHouseDto } from './dto/create-house.dto.js';
 import { CreateZoneDto } from './dto/create-zone.dto.js';
 import { House, HouseDocument } from './schemas/house.schema.js';
-import { Zone, ZoneDocument } from './schemas/zone.schema.js';
+import {
+  Zone,
+  ZoneDocument,
+  ZoneThresholds,
+} from './schemas/zone.schema.js';
 
 @Injectable()
 export class HousesService {
@@ -85,5 +89,44 @@ export class HousesService {
       name: dto.name.trim(),
       devices: dto.devices ?? [],
     }).save();
+  }
+
+  async findZoneByZoneId(zoneId: string): Promise<Zone> {
+    const zone = await this.zoneModel.findOne({ zoneId }).lean().exec();
+    if (!zone) {
+      throw new NotFoundException(`Zone '${zoneId}' not found`);
+    }
+    return zone;
+  }
+
+  async findZoneByDeviceId(deviceId: string): Promise<Zone> {
+    const zone = await this.zoneModel
+      .findOne({ 'devices.deviceId': deviceId })
+      .lean()
+      .exec();
+    if (!zone) {
+      throw new NotFoundException(
+        `Device '${deviceId}' is not registered in any zone`,
+      );
+    }
+    return zone;
+  }
+
+  async updateZoneThresholds(
+    zoneId: string,
+    thresholds: ZoneThresholds,
+  ): Promise<Zone> {
+    const updated = await this.zoneModel
+      .findOneAndUpdate(
+        { zoneId },
+        { $set: { thresholds } },
+        { returnDocument: 'after' },
+      )
+      .lean()
+      .exec();
+    if (!updated) {
+      throw new NotFoundException(`Zone '${zoneId}' not found`);
+    }
+    return updated;
   }
 }

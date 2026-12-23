@@ -1,4 +1,4 @@
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -32,5 +32,9 @@ async function bootstrap(): Promise<void> {
 
   const port = configService.get<number>('PORT', 3000);
   await app.listen(port);
+
+  const logger = new Logger('Bootstrap');
+  logger.log(`API running at: http://localhost:${port}/api`);
+  logger.log(`Swagger Docs available at: http://localhost:${port}/api/docs`);
 }
 await bootstrap();

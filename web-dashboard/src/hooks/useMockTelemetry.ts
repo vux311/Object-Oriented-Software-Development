@@ -11,6 +11,7 @@ const initialTelemetry: Telemetry = {
   hum: 78.5,
   light: 1.2,
   co2: 450,
+  soundDb: 68,
 };
 
 function randomChange(value: number, range: number) {
@@ -30,6 +31,9 @@ function createNextTelemetry(previous: Telemetry): Telemetry {
     ),
     co2: Math.round(
       Math.max(300, Math.min(1200, randomChange(previous.co2, 25)))
+    ),
+    soundDb: Math.round(
+      Math.max(30, Math.min(90, randomChange(previous.soundDb, 4)))
     ),
   };
 }
@@ -55,7 +59,6 @@ export default function useMockTelemetry() {
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
 
   useEffect(() => {
-
     const interval = setInterval(() => {
       setTelemetry((previous) => {
         const next = createNextTelemetry(previous);

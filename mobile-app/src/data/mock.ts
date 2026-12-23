@@ -1,4 +1,4 @@
-// Dữ liệu giả cho bản Hello World. Sau này thay bằng API/WebSocket từ backend.
+// Số chim và cảnh báo vẫn là dữ liệu mẫu vì backend chưa có vision:count và alert:new.
 
 export type AlertLevel = 'critical' | 'warning' | 'info';
 
@@ -10,17 +10,9 @@ export interface FarmAlert {
   time: string;
 }
 
-export const mockTelemetry = {
-  houseName: 'Nhà yến A - Tầng 2',
-  temperature: 29.4, // °C
-  humidity: 81, // %
-  updatedAt: '19:55',
-};
-
 export const mockBirdCount = {
   in: 1284,
   out: 1302,
-  date: 'Hôm nay',
 };
 
 export const mockAlerts: FarmAlert[] = [

@@ -1,6 +1,11 @@
-# SwiftletCare – Mobile App (SW-5 Hello World)
+# SwiftletCare – Mobile App
 
-App React Native (Expo SDK 58) gồm 2 màn: **Đăng nhập** và **Trang chủ** (Nhiệt/Ẩm, số chim Vào/Ra, danh sách Cảnh báo). Hiện dùng dữ liệu giả trong `src/data/mock.ts`.
+App React Native (Expo SDK 58) cho chủ nhà yến: đăng nhập/đăng ký, chọn nhà yến và tầng, xem số đo cảm biến realtime, điều khiển phun sương, quạt, sưởi và loa. Số chim và Cảnh báo ở Trang chủ vẫn là dữ liệu mẫu (`src/data/mock.ts`).
+
+## Cấu hình địa chỉ Backend
+Copy `.env.example` thành `.env` rồi điền `EXPO_PUBLIC_API_URL` bằng IP LAN của máy chạy Backend, ví dụ `http://192.168.1.10:3000`. Không dùng `localhost` vì trên điện thoại/emulator đó là chính thiết bị. Đổi `.env` xong cần tải lại app (Reload).
+
+Backend cần có Auth, Houses và Devices (SW-6, SW-7). Nhà yến, tầng và thiết bị `controller` được tạo trên Web Dashboard.
 
 ## Chạy trên điện thoại bằng Expo Go
 1. Cài **Expo Go** (App Store / CH Play). Bản Expo Go phải hỗ trợ SDK 58.
@@ -25,11 +30,13 @@ App React Native (Expo SDK 58) gồm 2 màn: **Đăng nhập** và **Trang chủ
 
 ## Cấu trúc (Expo Router)
 ```
-src/app/_layout.tsx      # Stack + chặn màn theo trạng thái đăng nhập (Stack.Protected)
-src/app/index.tsx        # "/" → chuyển sang /home
-src/app/login.tsx        # Màn Đăng nhập
-src/app/home.tsx         # Màn Trang chủ
-src/context/auth.tsx     # Trạng thái đăng nhập giả
-src/data/mock.ts         # Dữ liệu giả
-scripts/send-telegram-test.mjs
+src/app/_layout.tsx        # Chặn màn theo trạng thái đăng nhập (Stack.Protected)
+src/app/login.tsx, register.tsx
+src/app/(app)/index.tsx    # Trang chủ: chọn nhà/tầng, cảm biến, Online/Offline
+src/app/(app)/control.tsx  # Điều khiển 4 thiết bị
+src/context/auth.tsx       # Phiên đăng nhập (token lưu bằng expo-secure-store)
+src/context/monitoring.tsx # Nhà/tầng đang chọn, dữ liệu realtime, gửi lệnh
+src/hooks/useSwiftletSocket.ts
+src/api/                   # Gọi REST, tự gắn Bearer token
+src/config.ts              # Đọc EXPO_PUBLIC_API_URL
 ```

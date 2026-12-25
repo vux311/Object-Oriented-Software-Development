@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -13,6 +13,7 @@ import supervision as sv
 from ultralytics import YOLO
 
 from config import AppConfig, Point2D
+from daily_counter import DailyCounterStore
 from mqtt_publisher import VisionMqttPublisher
 
 TARGET_CLASS_NAME = "bird"
@@ -32,6 +33,8 @@ class ProcessingSummary:
     line_end: Point2D
     output_path: Path
     mqtt_messages_published: int
+    daily_total_in: int = 0
+    daily_total_out: int = 0
 
 
 def resolve_class_id(model: YOLO, target_class_name: str = TARGET_CLASS_NAME) -> int:
@@ -112,9 +115,11 @@ class BirdLineCounter:
         self,
         config: AppConfig,
         mqtt_publisher: VisionMqttPublisher,
+        daily_counter: Optional[DailyCounterStore] = None,
     ) -> None:
         self._config = config
         self._mqtt_publisher = mqtt_publisher
+        self._daily_counter = daily_counter or mqtt_publisher.counter
         self._model = YOLO(config.model_path)
         self._bird_class_id = resolve_class_id(self._model, TARGET_CLASS_NAME)
 
@@ -185,6 +190,8 @@ class BirdLineCounter:
             print(f"[AI] Virtual line: {line_start} -> {line_end}")
 
             self._mqtt_publisher.connect()
+            prev_line_in = 0
+            prev_line_out = 0
 
             while True:
                 ok, frame = cap.read()
@@ -254,19 +261,38 @@ class BirdLineCounter:
                     frame=annotated,
                     line_counter=line_zone,
                 )
+                delta_in = max(0, line_zone.in_count - prev_line_in)
+                delta_out = max(0, line_zone.out_count - prev_line_out)
+                prev_line_in = line_zone.in_count
+                prev_line_out = line_zone.out_count
+
+                if self._daily_counter is not None:
+                    snapshot = self._daily_counter.record(
+                        delta_in=delta_in,
+                        delta_out=delta_out,
+                    )
+                    display_in = snapshot.total_in_today
+                    display_out = snapshot.total_out_today
+                else:
+                    display_in = line_zone.in_count
+                    display_out = line_zone.out_count
+
                 annotated = _draw_counter_hud(
                     frame=annotated,
-                    in_count=line_zone.in_count,
-                    out_count=line_zone.out_count,
+                    in_count=display_in,
+                    out_count=display_out,
                     active_birds=len(tracked_detections),
                     frame_idx=frame_idx,
                 )
 
                 writer.write(annotated)
-                self._mqtt_publisher.maybe_publish(
-                    total_in=line_zone.in_count,
-                    total_out=line_zone.out_count,
-                )
+                if self._daily_counter is not None:
+                    self._mqtt_publisher.maybe_publish()
+                else:
+                    self._mqtt_publisher.maybe_publish(
+                        total_in=line_zone.in_count,
+                        total_out=line_zone.out_count,
+                    )
 
                 if self._config.show_window:
                     cv2.imshow("SwiftletCare AI Vision - Bird Counter", annotated)
@@ -277,11 +303,27 @@ class BirdLineCounter:
 
             # Flush final counts if connected and any count changed or nothing was sent yet.
             if self._mqtt_publisher.is_connected:
-                self._mqtt_publisher.maybe_publish(
-                    total_in=line_zone.in_count,
-                    total_out=line_zone.out_count,
-                    force=self._mqtt_publisher.published_messages == 0,
-                )
+                if self._daily_counter is not None:
+                    self._mqtt_publisher.maybe_publish(
+                        force=self._mqtt_publisher.published_messages == 0,
+                    )
+                else:
+                    self._mqtt_publisher.maybe_publish(
+                        total_in=line_zone.in_count,
+                        total_out=line_zone.out_count,
+                        force=self._mqtt_publisher.published_messages == 0,
+                    )
+
+            final_daily_in = (
+                self._daily_counter.snapshot().total_in_today
+                if self._daily_counter is not None
+                else line_zone.in_count
+            )
+            final_daily_out = (
+                self._daily_counter.snapshot().total_out_today
+                if self._daily_counter is not None
+                else line_zone.out_count
+            )
 
             max_persistence = max(track_frame_counts.values(), default=0)
             return ProcessingSummary(
@@ -294,6 +336,8 @@ class BirdLineCounter:
                 line_end=line_end,
                 output_path=output_path,
                 mqtt_messages_published=self._mqtt_publisher.published_messages,
+                daily_total_in=final_daily_in,
+                daily_total_out=final_daily_out,
             )
         finally:
             cap.release()

@@ -1,0 +1,6 @@
+# Runtime artifacts & local state inside ai-edge/ (never commit)
+state/
+output/
+samples/
+.pytest_cache/
+*.state.json

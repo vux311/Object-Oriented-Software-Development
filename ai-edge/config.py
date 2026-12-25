@@ -16,6 +16,8 @@ DEFAULT_MQTT_PUBLISH_INTERVAL_SEC = 30
 DEFAULT_MODEL_PATH = "yolov8n.pt"
 DEFAULT_OUTPUT_PATH = "output/birds_counted.mp4"
 DEFAULT_TRACKER_CONFIG = "bytetrack.yaml"
+DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
+DEFAULT_DAILY_STATE_PATH = "state/daily_count_state.json"
 
 Point2D = Tuple[int, int]
 
@@ -58,6 +60,8 @@ class AppConfig:
     line_end: Optional[Point2D]
     show_window: bool
     mqtt: MqttConfig
+    state_path: Path = Path(DEFAULT_DAILY_STATE_PATH)
+    timezone: str = DEFAULT_TIMEZONE
 
 
 def _parse_bool(value: Optional[str], default: bool = False) -> bool:
@@ -167,6 +171,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to a .env file (defaults to ai-edge/.env if present).",
     )
+    parser.add_argument(
+        "--state-file",
+        type=str,
+        default=None,
+        help=(
+            "Path to persistent daily counter JSON state "
+            "(overrides DAILY_STATE_PATH, default: ai-edge/state/daily_count_state.json)."
+        ),
+    )
     return parser
 
 
@@ -272,6 +285,11 @@ def load_config(argv: Optional[list[str]] = None) -> AppConfig:
         publish_interval_sec=mqtt_interval,
     )
 
+    default_state_path = Path(__file__).resolve().parent / DEFAULT_DAILY_STATE_PATH
+    state_path_str = args.state_file or os.getenv("DAILY_STATE_PATH", "").strip()
+    state_path = Path(state_path_str) if state_path_str else default_state_path
+    timezone_name = os.getenv("TIMEZONE", "").strip() or DEFAULT_TIMEZONE
+
     return AppConfig(
         source_path=Path(source_str),
         output_path=Path(output_str),
@@ -282,4 +300,6 @@ def load_config(argv: Optional[list[str]] = None) -> AppConfig:
         line_end=line_end,
         show_window=args.show,
         mqtt=mqtt_config,
+        state_path=state_path,
+        timezone=timezone_name,
     )

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import paho.mqtt.client as mqtt
 
 from config import MqttConfig
+from daily_counter import DailyCounterStore, DailyCountSnapshot
 
 MQTT_QOS_VISION_COUNT = 1
 
@@ -28,14 +29,26 @@ class VisionMqttPublisher:
         }
     """
 
-    def __init__(self, config: MqttConfig) -> None:
+    def __init__(
+        self,
+        config: MqttConfig,
+        counter: Optional[DailyCounterStore] = None,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        time_fn: Callable[[], float] = time.time,
+    ) -> None:
         self._config = config
+        self._counter = counter
+        self._monotonic = monotonic_fn
+        self._time = time_fn
+
         self._client: Optional[mqtt.Client] = None
         self._connected = False
-        self._last_publish_monotonic: float = 0.0
+        self._last_publish_monotonic: float = self._monotonic()
+        self._published_messages: int = 0
+
+        # Fallback session tracking when no DailyCounterStore is attached.
         self._last_total_in: int = 0
         self._last_total_out: int = 0
-        self._published_messages: int = 0
 
     @property
     def topic(self) -> str:
@@ -48,6 +61,10 @@ class VisionMqttPublisher:
     @property
     def published_messages(self) -> int:
         return self._published_messages
+
+    @property
+    def counter(self) -> Optional[DailyCounterStore]:
+        return self._counter
 
     def connect(self) -> bool:
         """Attempt to connect to the configured MQTT broker.
@@ -90,12 +107,12 @@ class VisionMqttPublisher:
             client.loop_start()
 
             # Wait briefly for broker CONNACK without blocking video startup for long.
-            deadline = time.monotonic() + 3.0
-            while not self._connected and time.monotonic() < deadline:
+            deadline = self._monotonic() + 3.0
+            while not self._connected and self._monotonic() < deadline:
                 time.sleep(0.05)
 
             self._client = client
-            self._last_publish_monotonic = time.monotonic()
+            self._last_publish_monotonic = self._monotonic()
 
             if self._connected:
                 print(
@@ -128,28 +145,63 @@ class VisionMqttPublisher:
         total_out: int,
         timestamp_sec: Optional[int] = None,
     ) -> dict[str, int]:
-        """Build the exact JSON payload schema defined in docs/contracts.md."""
+        """Build the exact 5-field JSON payload defined in docs/contracts.md."""
+        if min(delta_in, delta_out, total_in, total_out) < 0:
+            raise ValueError(
+                "Vision count payload values must be non-negative: "
+                f"in={delta_in}, out={delta_out}, "
+                f"totalInToday={total_in}, totalOutToday={total_out}."
+            )
+
+        ts_value = int(self._time() if timestamp_sec is None else timestamp_sec)
         return {
             "in": int(delta_in),
             "out": int(delta_out),
             "totalInToday": int(total_in),
             "totalOutToday": int(total_out),
-            "ts": int(time.time() if timestamp_sec is None else timestamp_sec),
+            "ts": ts_value,
         }
+
+    def record_crossing(self, delta_in: int, delta_out: int) -> Optional[DailyCountSnapshot]:
+        """Record new crossing events into the attached DailyCounterStore."""
+        if self._counter is None:
+            return None
+        return self._counter.record(delta_in=delta_in, delta_out=delta_out)
 
     def maybe_publish(
         self,
-        total_in: int,
-        total_out: int,
+        total_in: Optional[int] = None,
+        total_out: Optional[int] = None,
         force: bool = False,
     ) -> bool:
-        """Publish when counts change or every publish_interval_sec seconds."""
+        """Publish when pending counts changed or every publish_interval_sec seconds.
+
+        When disconnected or if publish fails, pending deltas remain in the
+        DailyCounterStore so no counts are lost before the next successful publish.
+        """
+        snapshot: Optional[DailyCountSnapshot] = None
+        if self._counter is not None:
+            snapshot = self._counter.snapshot()
+
         if not self._config.enabled or self._client is None or not self._connected:
             return False
 
-        now = time.monotonic()
-        delta_in = max(0, total_in - self._last_total_in)
-        delta_out = max(0, total_out - self._last_total_out)
+        now = self._monotonic()
+        if snapshot is not None:
+            delta_in = snapshot.pending_in
+            delta_out = snapshot.pending_out
+            cumulative_in = snapshot.total_in_today
+            cumulative_out = snapshot.total_out_today
+        else:
+            if total_in is None or total_out is None:
+                raise ValueError(
+                    "total_in and total_out are required when no DailyCounterStore is configured."
+                )
+            delta_in = max(0, total_in - self._last_total_in)
+            delta_out = max(0, total_out - self._last_total_out)
+            cumulative_in = total_in
+            cumulative_out = total_out
+
         counts_changed = delta_in > 0 or delta_out > 0
         interval_elapsed = (
             now - self._last_publish_monotonic
@@ -161,8 +213,8 @@ class VisionMqttPublisher:
         payload = self.build_payload(
             delta_in=delta_in,
             delta_out=delta_out,
-            total_in=total_in,
-            total_out=total_out,
+            total_in=cumulative_in,
+            total_out=cumulative_out,
         )
         payload_json = json.dumps(payload)
 
@@ -175,12 +227,20 @@ class VisionMqttPublisher:
             if info.rc != mqtt.MQTT_ERR_SUCCESS:
                 print(
                     f"[MQTT][WARNING] Publish returned error code {info.rc} "
-                    f"for topic '{self.topic}'. Continuing local processing."
+                    f"for topic '{self.topic}'. Keeping pending counts for retry."
                 )
                 return False
 
-            self._last_total_in = total_in
-            self._last_total_out = total_out
+            if snapshot is not None and self._counter is not None:
+                self._counter.mark_published(
+                    published_in=delta_in,
+                    published_out=delta_out,
+                    snapshot_date=snapshot.date,
+                )
+            else:
+                self._last_total_in = cumulative_in
+                self._last_total_out = cumulative_out
+
             self._last_publish_monotonic = now
             self._published_messages += 1
             print(f"[MQTT] Published to {self.topic}: {payload_json}")
@@ -188,7 +248,7 @@ class VisionMqttPublisher:
         except Exception as exc:  # noqa: BLE001
             print(
                 f"[MQTT][WARNING] Failed to publish count to '{self.topic}': {exc}. "
-                "Continuing local processing."
+                "Keeping pending counts for retry."
             )
             return False
 

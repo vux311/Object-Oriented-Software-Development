@@ -1,0 +1,19 @@
+\chapter{Đóng gói và Hướng dẫn sử dụng}
+
+\section{Cấu trúc gói bàn giao}
+Mã nguồn dự án được quản lý tập trung theo mô hình Monorepo tại GitHub gồm:
+\begin{itemize}
+  \item \texttt{docker-compose.yml}, \texttt{.env.example}: Hạ tầng EMQX, MongoDB, Redis, MinIO.
+  \item \texttt{firmware/}, \texttt{ai-edge/}, \texttt{backend/}, \texttt{web-dashboard/}, \texttt{mobile-app/}: 5 phân hệ phần mềm.
+  \item \texttt{docs/}: Tài liệu hợp đồng dữ liệu (\texttt{contracts.md}), quy chuẩn lập trình (\texttt{coding-rules.md}) và báo cáo LaTeX (\texttt{srs/}).
+\end{itemize}
+
+\section{Hướng dẫn cài đặt và khởi chạy nhanh}
+\begin{enumerate}
+  \item Sao chép \texttt{.env.example} thành \texttt{.env} và chạy \texttt{docker compose up -d}.
+  \item Khởi chạy Backend: \texttt{cd backend \&\& npm install \&\& npm run start:dev} (Swagger tại \texttt{/api/docs}).
+  \item Khởi chạy Web Dashboard / Mobile App / Edge AI / Firmware theo hướng dẫn \texttt{README.md} của từng thư mục.
+\end{enumerate}
+
+\section{Hướng dẫn sử dụng}
+\textit{(Sẽ bổ sung hướng dẫn thao tác từng màn hình kèm hình minh họa ở Tuần 5.)}

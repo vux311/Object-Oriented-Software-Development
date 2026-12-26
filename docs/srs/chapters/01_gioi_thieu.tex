@@ -1,0 +1,56 @@
+\chapter{Giới thiệu}
+
+\section{Mục đích tài liệu}
+Tài liệu Đặc tả Yêu cầu Phần mềm (SRS — \textit{Software Requirements Specification}) này mô tả đầy đủ các yêu cầu chức năng, yêu cầu phi chức năng, kiến trúc tổng thể và hợp đồng giao tiếp của hệ thống \textbf{SwiftletCare}. Tài liệu được xây dựng theo chuẩn IEEE 830 nhằm phục vụ:
+\begin{itemize}
+  \item Thống nhất thiết kế và phạm vi kỹ thuật giữa 5 thành viên phát triển (Firmware IoT, Edge AI, Backend Core, Web Dashboard và Mobile App).
+  \item Làm cơ sở cho việc cài đặt, kiểm thử tích hợp (E2E) và đánh giá nghiệm thu đồ án môn \textit{Phát triển phần mềm hướng đối tượng (OOSD)}.
+\end{itemize}
+
+\section{Phạm vi sản phẩm}
+\textbf{SwiftletCare} là hệ thống tự động hóa điều khiển môi trường và giám sát sức khỏe nhà yến đa phương thức, giải quyết bài toán vận hành nhà yến truyền thống (kiểm tra thủ công, phản ứng chậm khi thay đổi nhiệt độ/độ ẩm hoặc khi có thiên địch xâm nhập). Hệ thống bao gồm 5 phân hệ phối hợp:
+\begin{enumerate}
+  \item \textbf{Firmware IoT (\texttt{firmware/}):} Nút cảm biến và điều khiển dựa trên vi điều khiển \textbf{Arduino UNO R4 WiFi}, thu thập các thông số môi trường (nhiệt độ, độ ẩm, ánh sáng, khí/CO\textsubscript{2}, cường độ âm thanh loa ru) và điều khiển 4 cơ cấu chấp hành (phun sương, quạt thông gió, đèn/sưởi ấm, loa dẫn dụ). Hỗ trợ chế độ tự động \texttt{AUTO} ngay cả khi mất kết nối mạng (Offline).
+  \item \textbf{Edge AI Vision (\texttt{ai-edge/}):} Phân hệ thị giác máy tính sử dụng \textbf{YOLOv8 + ByteTrack}, chạy trên máy biên (Laptop/PC/Edge) đọc luồng video từ Camera để đếm số lượng chim yến ra/vào nhà yến theo thời gian thực và phát hiện sớm thiên địch (\textit{chuột, rắn, cú mèo}).
+  \item \textbf{Backend Core (\texttt{backend/}):} Máy chủ trung tâm xây dựng bằng \textbf{NestJS}, đóng vai trò cầu nối giữa EMQX MQTT Broker, cơ sở dữ liệu \textbf{MongoDB}, kho lưu trữ ảnh \textbf{MinIO} và cung cấp REST API (xác thực JWT) cùng WebSocket (Socket.IO) thời gian thực.
+  \item \textbf{Web Dashboard (\texttt{web-dashboard/}):} Giao diện quản trị trên trình duyệt (\textbf{Next.js}), phục vụ theo dõi biểu đồ đa tầng, cấu hình ngưỡng, điều khiển thiết bị, xem Live View camera và thống kê năng suất tổ.
+  \item \textbf{Mobile App (\texttt{mobile-app/}):} Ứng dụng di động (\textbf{React Native / Expo}) giúp chủ nhà yến giám sát từ xa, điều khiển thiết bị tức thì và nhận cảnh báo khẩn cấp khi vượt ngưỡng hoặc phát hiện thiên địch.
+\end{enumerate}
+
+\section{Thuật ngữ, định nghĩa và chữ viết tắt}
+\begin{table}[h!]
+  \centering
+  \caption{Bảng thuật ngữ và chữ viết tắt sử dụng trong tài liệu}
+  \begin{tabular}{@{}p{3.2cm}p{11.5cm}@{}}
+    \toprule
+    \textbf{Thuật ngữ} & \textbf{Giải thích} \\
+    \midrule
+    SRS & Software Requirements Specification — Đặc tả yêu cầu phần mềm. \\
+    MQTT & Message Queuing Telemetry Transport — Giao thức truyền tin nhẹ theo mô hình Publish/Subscribe dành cho IoT. \\
+    QoS & Quality of Service — Mức độ đảm bảo truyền tin trong MQTT (QoS 0: tối đa 1 lần; QoS 1: ít nhất 1 lần). \\
+    LWT & Last Will and Testament — Cơ chế của MQTT Broker tự động phát thông báo mất kết nối khi thiết bị ngắt mạng đột ngột. \\
+    Retain & Cờ yêu cầu Broker lưu giữ bản tin mới nhất của một topic để thiết bị kết nối sau nhận được ngay. \\
+    JWT & JSON Web Token — Chuẩn mã thông báo dùng để xác thực và phân quyền REST API/WebSocket. \\
+    EMQX & MQTT Broker mã nguồn mở làm trung tâm trao đổi bản tin giữa Firmware, Edge AI và Backend. \\
+    MinIO & Dịch vụ lưu trữ đối tượng tương thích S3 dùng lưu ảnh chụp cảnh báo thiên địch. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Tài liệu tham khảo}
+\begin{itemize}
+  \item Tài liệu hợp đồng dữ liệu nội bộ dự án: \texttt{docs/contracts.md} (MQTT Topics, REST API, WebSocket Events).
+  \item Quy chuẩn lập trình và quy trình Git nhóm: \texttt{docs/coding-rules.md}.
+  \item Chuẩn IEEE Std 830-1998: \textit{IEEE Recommended Practice for Software Requirements Specifications}.
+\end{itemize}
+
+\section{Tổ chức tài liệu}
+Tài liệu báo cáo được tổ chức gồm 6 chương chính:
+\begin{itemize}
+  \item \textbf{Chương 1 — Giới thiệu:} Mục đích tài liệu, phạm vi hệ thống SwiftletCare, thuật ngữ viết tắt và tài liệu tham khảo.
+  \item \textbf{Chương 2 — Mô tả tổng quan:} Kiến trúc tổng thể 5 thành phần, các nhóm chức năng chính, tác nhân, sơ đồ Use Case tổng quát và ràng buộc hệ thống.
+  \item \textbf{Chương 3 — Yêu cầu cụ thể (SRS):} Giao tiếp ngoài, đặc tả Use Case, yêu cầu phi chức năng và quy tắc nghiệp vụ.
+  \item \textbf{Chương 4 — Thiết kế hệ thống (SDD):} Thiết kế phân hệ, lược đồ MongoDB và giao diện Web/Mobile.
+  \item \textbf{Chương 5 — Kiểm thử phần mềm:} Chiến lược kiểm thử, danh mục test cases và kết quả thực nghiệm.
+  \item \textbf{Chương 6 — Đóng gói và Hướng dẫn sử dụng:} Cấu trúc gói bàn giao, hướng dẫn cài đặt Docker và sử dụng hệ thống.
+\end{itemize}

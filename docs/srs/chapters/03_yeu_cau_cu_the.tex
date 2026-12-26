@@ -1,0 +1,100 @@
+\chapter{Yêu cầu cụ thể}
+
+\section{Yêu cầu giao tiếp ngoài}
+
+\subsection{Giao diện người dùng (User Interfaces)}
+\begin{itemize}
+  \item \textbf{Web Dashboard (\texttt{web-dashboard/}):} Giao diện web responsive xây dựng bằng Next.js, gồm các màn hình chính: Đăng nhập/Đăng ký, Quản lý Nhà yến \& Tầng, Bảng điều khiển thiết bị \& Biểu đồ cảm biến thời gian thực, Danh sách Cảnh báo, Live View Camera và Nhật ký thu hoạch.
+  \item \textbf{Mobile App (\texttt{mobile-app/}):} Ứng dụng di động React Native / Expo cho phép chủ nhà yến theo dõi thông số từ xa, điều khiển 4 thiết bị (\texttt{mist}, \texttt{fan}, \texttt{heater}, \texttt{audio}) và nhận thông báo cảnh báo tức thì.
+\end{itemize}
+
+\subsection{Giao diện phần cứng (Hardware Interfaces)}
+\begin{itemize}
+  \item \textbf{Bộ điều khiển trung tâm:} Arduino UNO R4 WiFi giao tiếp với cảm biến nhiệt độ/độ ẩm (SHT30/SHT31) và ánh sáng (BH1750) qua chuẩn I2C (có mạch chuyển mức logic 3.3V--5V), đọc cảm biến khí MQ-135 và micro MAX9814 qua ngõ Analog.
+  \item \textbf{Cơ cấu chấp hành:} Module Relay 4 kênh 5V (có Opto cách ly) điều khiển phun sương siêu âm 5V, quạt thông gió 5V, đèn sưởi 5V và mạch phát âm thanh DFPlayer Mini + loa 3W.
+  \item \textbf{Thiết bị thu hình:} Camera IP RTSP hoặc Webcam/IP Camera cung cấp luồng video cho phân hệ Edge AI.
+\end{itemize}
+
+\subsection{Giao diện phần mềm và truyền thông (Software \& Communication Interfaces)}
+Hệ thống sử dụng 3 kênh giao tiếp chuẩn hóa theo \texttt{docs/contracts.md}:
+\begin{itemize}
+  \item \textbf{MQTT (Cổng 1883):} Giao tiếp bất đồng bộ giữa Firmware/Edge AI và Backend qua EMQX Broker với các nhánh topic \texttt{swiftlet/\{houseId\}/\{zoneId\}/\{deviceId\}/...} (\texttt{telemetry}, \texttt{state}, \texttt{control}, \texttt{config}, \texttt{status}, \texttt{vision/count}, \texttt{vision/alert}).
+  \item \textbf{REST API (HTTP/JSON, prefix \texttt{/api}):} Giao tiếp giữa Web/Mobile/Edge AI và Backend NestJS (xác thực JWT Bearer Token).
+  \item \textbf{WebSocket (Socket.IO):} Đẩy dữ liệu thời gian thực từ Backend xuống Web/Mobile theo phòng \texttt{house:\{houseId\}} (\texttt{telemetry:update}, \texttt{device:state}, \texttt{device:status}, \texttt{vision:count}, \texttt{alert:new}).
+\end{itemize}
+
+\section{Yêu cầu chức năng}
+\textit{(Phần này sẽ được bổ sung đặc tả chi tiết và Sequence Diagram trong Tuần 3--4 cho các Use Case cốt lõi bên dưới.)}
+
+\subsection{UC-01: Đăng nhập và Quản lý Nhà yến / Tầng / Thiết bị}
+\begin{table}[h!]
+  \centering
+  \caption{Khung đặc tả Use Case UC-01}
+  \begin{tabular}{@{}p{3.8cm}p{10.5cm}@{}}
+    \toprule
+    \textbf{Mã Use Case} & UC-01 \\
+    \textbf{Tên Use Case} & Đăng nhập, tạo nhà yến, tầng và đăng ký thiết bị \\
+    \textbf{Tác nhân chính} & Chủ nhà yến \\
+    \textbf{Tiền điều kiện} & Người dùng đã mở Web Dashboard hoặc Mobile App. \\
+    \textbf{Luồng chính} &
+      1. Người dùng đăng ký hoặc đăng nhập qua \texttt{/api/auth/login} để nhận JWT.\\
+      & 2. Tạo nhà yến (\texttt{POST /api/houses}) và thêm tầng/thiết bị (\texttt{POST /api/houses/:houseId/zones}).\\
+      & 3. Hệ thống lưu thông tin gắn với \texttt{ownerId} của tài khoản.\\
+    \textbf{Hậu điều kiện} & Người dùng xem và thao tác được đúng các nhà yến thuộc sở hữu của mình. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{UC-02: Giám sát thông số môi trường thời gian thực}
+\begin{itemize}
+  \item \textit{Mục tiêu:} Thu thập \texttt{temp}, \texttt{hum}, \texttt{light}, \texttt{co2}, \texttt{soundDb} mỗi 2 giây từ MQTT, lưu MongoDB và phát WebSocket \texttt{telemetry:update}.
+  \item \textit{Trạng thái:} Sẽ bổ sung bảng đặc tả đầy đủ \& luồng ngoại lệ vào Tuần 3.
+\end{itemize}
+
+\subsection{UC-03: Điều khiển thiết bị 2 chiều và Cấu hình ngưỡng}
+\begin{itemize}
+  \item \textit{Mục tiêu:} Chủ nhà gửi lệnh \texttt{ON/OFF}, \texttt{AUTO/MANUAL} (\texttt{POST /api/devices/:deviceId/control}) hoặc cập nhật ngưỡng (\texttt{PUT /api/zones/:zoneId/thresholds}) xuống Firmware qua MQTT và đồng bộ trạng thái \texttt{device:state}, \texttt{device:status}.
+  \item \textit{Trạng thái:} Sẽ bổ sung bảng đặc tả đầy đủ \& Sequence Diagram vào Tuần 3.
+\end{itemize}
+
+\subsection{UC-04: Đếm chim yến và Phát hiện thiên địch (Edge AI)}
+\begin{itemize}
+  \item \textit{Mục tiêu:} Đếm chim ra/vào (\texttt{vision/count}) mỗi 30 giây; phát hiện thiên địch (\texttt{rat}, \texttt{snake}, \texttt{owl}), upload ảnh lên MinIO (\texttt{POST /api/media/upload}) và bắn cảnh báo \texttt{vision/alert}.
+  \item \textit{Trạng thái:} Sẽ bổ sung bảng đặc tả đầy đủ vào Tuần 3.
+\end{itemize}
+
+\subsection{UC-05: Quản lý và Xử lý cảnh báo tức thì}
+\begin{itemize}
+  \item \textit{Mục tiêu:} Sinh cảnh báo vượt ngưỡng (\texttt{THRESHOLD\_BREACH}) hoặc thiên địch (\texttt{PREDATOR\_DETECTED}), đẩy \texttt{alert:new} và cho phép đánh dấu đã đọc (\texttt{PATCH /api/alerts/:alertId/read}).
+  \item \textit{Trạng thái:} Sẽ bổ sung bảng đặc tả đầy đủ vào Tuần 3.
+\end{itemize}
+
+\subsection{UC-06: Live View Camera và Nhật ký thu hoạch}
+\begin{itemize}
+  \item \textit{Mục tiêu:} Xem luồng camera trực tiếp (\texttt{GET /api/cameras/:deviceId/stream}), ghi nhật ký thu hoạch (\texttt{POST /api/houses/:houseId/harvest-logs}) và xem thống kê tương quan năng suất (\texttt{GET /api/houses/:houseId/analytics/yield}).
+  \item \textit{Trạng thái:} Sẽ bổ sung bảng đặc tả đầy đủ vào Tuần 4.
+\end{itemize}
+
+\section{Yêu cầu phi chức năng}
+\begin{itemize}
+  \item \textbf{Hiệu năng:} Dữ liệu cảm biến và trạng thái thiết bị cập nhật trên giao diện với độ trễ $< 2$ giây; cảnh báo thiên địch từ lúc phát hiện đến lúc hiển thị trên app trong vòng 3--5 giây.
+  \item \textbf{Bảo mật:} Mật khẩu băm bằng \texttt{bcryptjs}; mọi API (trừ \texttt{/api/auth/*}) bắt buộc JWT Bearer Token và kiểm tra \texttt{house.ownerId === user.id}.
+  \item \textbf{Độ tin cậy:} Các bản tin điều khiển/cảnh báo dùng MQTT QoS 1; khi mất kết nối mạng, nút IoT tự động chạy theo ngưỡng đã lưu cục bộ (Offline mode) và EMQX phát LWT \texttt{\{"online": false\}}.
+  \item \textbf{Khả năng bảo trì:} Tổ chức monorepo tách biệt 5 phân hệ, tuân thủ ESLint/Prettier/Oxlint và PEP 8.
+\end{itemize}
+
+\section{Quy tắc nghiệp vụ (Business Rules)}
+\begin{table}[h!]
+  \centering
+  \caption{Các quy tắc nghiệp vụ và ngưỡng mặc định của hệ thống}
+  \begin{tabular}{@{}p{2.2cm}p{4.5cm}p{7.6cm}@{}}
+    \toprule
+    \textbf{Mã quy tắc} & \textbf{Tên quy tắc} & \textbf{Mô tả chi tiết} \\
+    \midrule
+    BR-01 & Ngưỡng môi trường mặc định & Nhiệt độ tối đa $31.0^\circ\text{C}$, độ ẩm tối thiểu $75.0\%$, ánh sáng tối đa $5.0\text{ Lux}$, CO\textsubscript{2} tối đa $1000\text{ ppm}$, âm thanh tối thiểu $40\text{ dB}$. \\
+    BR-02 & Chống báo giả Edge AI & Chỉ gửi cảnh báo thiên địch khi phát hiện liên tiếp tối thiểu 3 khung hình với độ tin cậy $\ge 0.7$. \\
+    BR-03 & Cô lập dữ liệu chủ nhà & Mỗi tài khoản chỉ được xem dữ liệu và điều khiển thiết bị thuộc nhà yến do mình sở hữu. \\
+    BR-04 & Quy ước thời gian & Mọi mốc thời gian \texttt{ts} chuẩn hóa theo Unix Timestamp (giây). \\
+    \bottomrule
+  \end{tabular}
+\end{table}

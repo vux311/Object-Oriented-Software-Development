@@ -1,0 +1,108 @@
+\chapter{Mô tả tổng quan}
+
+\section{Bối cảnh sản phẩm và Kiến trúc tổng thể}
+Hệ thống SwiftletCare hoạt động theo kiến trúc phân tách rõ giữa tầng phần cứng biên (IoT \& Edge AI), tầng xử lý trung tâm (Backend + Broker + Storage) và tầng giao diện người dùng (Web \& Mobile). Toàn bộ luồng dữ liệu thời gian thực từ cảm biến và camera được chuẩn hóa qua \textbf{EMQX MQTT Broker} trước khi đi vào \textbf{Backend NestJS} để lưu trữ và phân phối.
+
+\begin{figure}[H]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    node distance=1.3cm and 1.8cm,
+    box/.style={rectangle, draw=blue!60!black, fill=blue!5, rounded corners=4pt, minimum width=3.1cm, minimum height=1.1cm, align=center, font=\small},
+    infra/.style={rectangle, draw=teal!60!black, fill=teal!5, rounded corners=4pt, minimum width=3.1cm, minimum height=1.1cm, align=center, font=\small},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick}
+  ]
+    % Hàng trên: Firmware -> EMQX -> Backend -> Web/Mobile
+    \node[box] (fw) {\textbf{Firmware IoT}\\(UNO R4 WiFi)};
+    \node[infra, right=1.6cm of fw] (emqx) {\textbf{EMQX Broker}\\(MQTT :1883)};
+    \node[box, right=1.8cm of emqx] (be) {\textbf{Backend Core}\\(NestJS :3000)};
+    \node[box, right=1.8cm of be] (ui) {\textbf{Web \& Mobile}\\(Next.js / Expo)};
+
+    % Hàng dưới: Edge AI & MongoDB/MinIO
+    \node[box, below=1.6cm of emqx] (ai) {\textbf{Edge AI Vision}\\(Python YOLOv8)};
+    \node[infra, below=1.6cm of be] (db) {\textbf{MongoDB \& MinIO}\\(Lưu trữ dữ liệu/ảnh)};
+
+    % Kết nối sạch, không cắt ngang hộp
+    \draw[arrow, <->] (fw) -- node[above, font=\scriptsize]{MQTT} (emqx);
+    \draw[arrow, <->] (emqx) -- node[above, font=\scriptsize]{Pub/Sub} (be);
+    \draw[arrow, <->] (be) -- node[above, font=\scriptsize]{REST + WS} (ui);
+    \draw[arrow] (ai) -- node[left, font=\scriptsize, align=right]{vision/count\\vision/alert} (emqx);
+    \draw[arrow] (ai.east) -- ++(0.6,0) |- node[pos=0.25, right, font=\scriptsize]{POST /api/media/upload} ([yshift=-0.25cm]be.south west);
+    \draw[arrow, <->] (be) -- (db);
+  \end{tikzpicture}%
+  }
+  \caption{Kiến trúc tổng thể 5 thành phần của hệ thống SwiftletCare}
+\end{figure}
+
+\section{Các chức năng chính của sản phẩm}
+Dựa trên hợp đồng dữ liệu \texttt{docs/contracts.md}, hệ thống cung cấp 6 nhóm chức năng cốt lõi:
+\begin{enumerate}
+  \item \textbf{Xác thực và Quản lý phân cấp Nhà yến:} Đăng ký, đăng nhập JWT, tạo và quản lý danh sách Nhà yến (\texttt{houseId}), Tầng/Khu vực (\texttt{zoneId}) và Thiết bị (\texttt{deviceId}) theo đúng quyền sở hữu (\texttt{ownerId}).
+  \item \textbf{Giám sát môi trường thời gian thực:} Thu thập 5 chỉ số (\texttt{temp}, \texttt{hum}, \texttt{light}, \texttt{co2}, \texttt{soundDb}) mỗi 2 giây, lưu lịch sử vào MongoDB và phát WebSocket \texttt{telemetry:update} lên giao diện.
+  \item \textbf{Điều khiển thiết bị 2 chiều \& Tự động hóa:} Hỗ trợ bật/tắt 4 kênh (\texttt{mist}, \texttt{fan}, \texttt{heater}, \texttt{audio}) ở chế độ \texttt{MANUAL} hoặc \texttt{AUTO}; đồng bộ cấu hình ngưỡng xuống mạch qua MQTT Retain và giám sát Online/Offline bằng LWT.
+  \item \textbf{Thị giác máy tính (Edge AI):} Đếm chim yến ra/vào (\texttt{vision/count}) mỗi 30 giây và phát hiện thiên địch (\texttt{rat}, \texttt{snake}, \texttt{owl}) kèm ảnh khoanh vùng lưu trên MinIO.
+  \item \textbf{Hệ thống Cảnh báo tức thì:} Phát hiện vượt ngưỡng môi trường (\texttt{THRESHOLD\_BREACH}), thiên địch (\texttt{PREDATOR\_DETECTED}) hoặc mất kết nối thiết bị, đẩy tức thì qua sự kiện \texttt{alert:new}.
+  \item \textbf{Thống kê năng suất \& Nhật ký thu hoạch:} Ghi nhận nhật ký phát triển tổ (\texttt{harvest-logs}) và phân tích tương quan môi trường với năng suất tổ.
+\end{enumerate}
+
+\section{Đặc điểm người dùng và Sơ đồ Use Case tổng quát}
+Hệ thống tương tác với 3 tác nhân (Actor) chính:
+\begin{itemize}
+  \item \textbf{Chủ nhà yến (Owner):} Người dùng cuối đăng nhập qua Web Dashboard hoặc Mobile App để giám sát thông số, cấu hình ngưỡng, điều khiển thiết bị, xem camera và xử lý cảnh báo.
+  \item \textbf{Nút IoT Firmware (UNO R4 WiFi):} Tác nhân phần cứng gửi dữ liệu cảm biến định kỳ, nhận lệnh điều khiển/ngưỡng và báo trạng thái hoạt động.
+  \item \textbf{Hệ thống Edge AI:} Tác nhân xử lý hình ảnh gửi số liệu đếm chim và cảnh báo thiên địch kèm hình ảnh lên hệ thống.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \resizebox{0.96\textwidth}{!}{%
+  \begin{tikzpicture}[
+    actor/.style={rectangle, draw=black!75, fill=gray!10, rounded corners=3pt, minimum width=2.8cm, minimum height=1.0cm, align=center, font=\small\bfseries},
+    uc/.style={ellipse, draw=blue!60!black, fill=blue!5, minimum width=4.6cm, minimum height=1.15cm, align=center, font=\footnotesize},
+    line/.style={-{Stealth[length=2mm]}, thick}
+  ]
+    % Use Cases ở giữa
+    \node[uc] (uc1) at (0, 3.75) {UC1: Đăng nhập \&\\Quản lý nhà yến};
+    \node[uc] (uc2) at (0, 2.25) {UC2: Giám sát thông số\\\& Live View};
+    \node[uc] (uc3) at (0, 0.75) {UC3: Điều khiển thiết bị\\\& Cấu hình ngưỡng};
+    \node[uc] (uc4) at (0,-0.75) {UC4: Nhận \& Xử lý\\cảnh báo tức thì};
+    \node[uc] (uc5) at (0,-2.25) {UC5: Thu thập Telemetry\\\& Chạy Offline};
+    \node[uc] (uc6) at (0,-3.75) {UC6: Đếm chim \&\\Phát hiện thiên địch};
+
+    % Khung System Boundary bao quanh 6 Use Case
+    \node[draw=black!60, dashed, rounded corners=6pt, fit=(uc1)(uc6), inner sep=14pt, label={[font=\small\bfseries]above:Hệ thống SwiftletCare}] (sys) {};
+
+    % 3 Tác nhân đặt cách xa ngoài khung
+    \node[actor] (owner) at (-5.6, 1.5) {Chủ nhà yến\\(Web / Mobile)};
+    \node[actor] (fw)    at (-5.6,-2.25) {Nút IoT\\Firmware};
+    \node[actor] (ai)    at ( 5.6,-2.25) {Hệ thống\\Edge AI};
+
+    % Đường nối sạch không cắt chữ
+    \draw[line] (owner.east) -- (uc1.west);
+    \draw[line] (owner.east) -- (uc2.west);
+    \draw[line] (owner.east) -- (uc3.west);
+    \draw[line] (owner.east) -- (uc4.west);
+
+    \draw[line] (fw.east) -- (uc3.south west);
+    \draw[line] (fw.east) -- (uc5.west);
+
+    \draw[line] (ai.west) -- (uc4.east);
+    \draw[line] (ai.west) -- (uc6.east);
+  \end{tikzpicture}%
+  }
+  \caption{Sơ đồ Use Case tổng quát hệ thống SwiftletCare}
+\end{figure}
+
+\section{Ràng buộc thiết kế và triển khai}
+\begin{itemize}
+  \item \textbf{Chuẩn dữ liệu:} Toàn bộ tên trường JSON sử dụng \texttt{camelCase}, mốc thời gian \texttt{ts} là Unix Timestamp tính bằng giây (số nguyên).
+  \item \textbf{Bảo mật:} Mọi REST API (trừ \texttt{/api/auth/*}) bắt buộc có JWT Bearer Token và kiểm tra quyền sở hữu (\texttt{house.ownerId === user.id}). Không lưu thông tin nhạy cảm (\texttt{.env}, \texttt{secrets.h}) vào Git.
+  \item \textbf{Độ tin cậy IoT:} Các topic điều khiển và cảnh báo bắt buộc dùng \textbf{QoS 1}; bản tin \texttt{.../config}, \texttt{.../state}, \texttt{.../status} bật \textbf{Retain = true}. Firmware không dùng \texttt{delay()} trong vòng lặp chính \texttt{loop()}.
+  \item \textbf{Chống báo giả AI:} Chỉ phát cảnh báo thiên địch khi nhận diện liên tiếp ít nhất 3 khung hình đạt \texttt{confidence >= 0.7}.
+\end{itemize}
+
+\section{Giả định và phụ thuộc}
+\begin{itemize}
+  \item Hệ thống hạ tầng (EMQX, MongoDB, Redis, MinIO) được triển khai đồng nhất qua Docker Compose.
+  \item Các nút IoT tại nhà yến có kết nối Wi-Fi nội bộ tới MQTT Broker để đồng bộ dữ liệu; khi mất kết nối tạm thời, nút tự chuyển sang điều khiển theo ngưỡng đã lưu cục bộ.
+\end{itemize}

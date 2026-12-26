@@ -1,0 +1,37 @@
+\chapter{Thiết kế hệ thống (SDD)}
+
+\section{Thiết kế kiến trúc phân hệ}
+\textit{(Sẽ bổ sung chi tiết sơ đồ gói/thành phần cho từng phân hệ ở Tuần 4.)}
+\begin{itemize}
+  \item \textbf{Backend Core (\texttt{backend/src/}):} Tổ chức theo kiến trúc mô-đun của NestJS gồm \texttt{auth/}, \texttt{houses/}, \texttt{devices/}, \texttt{telemetry/}, \texttt{mqtt/}, \texttt{alerts/}, \texttt{media/}.
+  \item \textbf{Firmware IoT (\texttt{firmware/}):} Vòng lặp phi chặn (\texttt{millis()}) xử lý đọc cảm biến, điều khiển relay và đồng bộ MQTT.
+  \item \textbf{Edge AI (\texttt{ai-edge/}):} Pipeline đọc luồng video $\rightarrow$ YOLOv8 $\rightarrow$ ByteTrack/LineZone $\rightarrow$ MQTT/HTTP Upload.
+  \item \textbf{Web \& Mobile (\texttt{web-dashboard/}, \texttt{mobile-app/}):} Giao diện tách biệt tầng dịch vụ API/Socket.IO với tầng hiển thị UI.
+\end{itemize}
+
+\section{Thiết kế cơ sở dữ liệu (MongoDB)}
+\textit{(Khung danh sách các collection chính trong database \texttt{swiftletcare}; sẽ bổ sung chi tiết từng trường ở Tuần 4.)}
+
+\begin{table}[h!]
+  \centering
+  \caption{Tổng hợp các collection trong cơ sở dữ liệu MongoDB}
+  \begin{tabular}{@{}p{3.6cm}p{4.2cm}p{6.5cm}@{}}
+    \toprule
+    \textbf{Collection} & \textbf{Khóa chính / Chỉ mục} & \textbf{Mô tả dữ liệu} \\
+    \midrule
+    \texttt{users} & \texttt{\_id}, \texttt{email} (unique) & Tài khoản chủ nhà yến, mật khẩu băm \texttt{bcryptjs}. \\
+    \texttt{houses} & \texttt{houseId} (unique), \texttt{ownerId} & Thông tin nhà yến và quyền sở hữu. \\
+    \texttt{zones} & \texttt{zoneId} (unique), \texttt{houseId} & Tầng/khu vực, danh sách \texttt{devices} và \texttt{thresholds}. \\
+    \texttt{telemetries} & \texttt{(houseId, zoneId, ts)} & Lịch sử cảm biến 2 giây/lần. \\
+    \texttt{device\_statuses} & \texttt{deviceId} (unique) & Trạng thái \texttt{online} và 4 kênh relay gần nhất. \\
+    \texttt{alerts} & \texttt{(houseId, ts)} & Cảnh báo vượt ngưỡng / thiên địch (Tuần 3). \\
+    \texttt{harvest\_logs} & \texttt{(houseId, ts)} & Nhật ký phát triển tổ và thu hoạch (Tuần 4). \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Thiết kế chi tiết và Giao diện}
+\begin{itemize}
+  \item \textbf{Sơ đồ lớp (Class Diagram) \& Tuần tự (Sequence Diagram):} Sẽ bổ sung cho các luồng Auth, Điều khiển 2 chiều và Cảnh báo AI ở Tuần 4.
+  \item \textbf{Ảnh chụp giao diện thực tế:} Sẽ chèn ảnh chụp màn hình Web Dashboard và Mobile App vào thư mục \texttt{docs/srs/images/} ở Tuần 4.
+\end{itemize}

@@ -1,0 +1,31 @@
+\chapter{Kiểm thử phần mềm}
+
+\section{Phạm vi và Chiến lược kiểm thử}
+Quá trình kiểm thử hệ thống SwiftletCare được thực hiện theo 3 cấp độ:
+\begin{itemize}
+  \item \textbf{Kiểm thử đơn vị (Unit Test):} Sử dụng Vitest trên Backend (\texttt{*.spec.ts}) với dữ liệu giả lập (mock Mongoose, MQTT, JwtService).
+  \item \textbf{Kiểm thử tích hợp (Integration Test):} Kiểm tra luồng thực tế qua Swagger UI, EMQX Dashboard, MongoDB và script giả lập \texttt{scripts/mock\_edge.py}.
+  \item \textbf{Kiểm thử toàn hệ thống (E2E / UAT):} Chạy đồng bộ cả 5 phân hệ (Firmware thật + Edge AI + Backend + Web + Mobile) ở Tuần 5.
+\end{itemize}
+
+\section{Kế hoạch và Ca kiểm thử (Test Cases)}
+\textit{(Khung bảng ca kiểm thử mẫu; sẽ cập nhật đầy đủ kết quả thực nghiệm ở Tuần 5.)}
+
+\begin{table}[h!]
+  \centering
+  \caption{Danh mục ca kiểm thử tích hợp trọng tâm}
+  \begin{tabular}{@{}p{1.8cm}p{4.5cm}p{5.5cm}p{2.5cm}@{}}
+    \toprule
+    \textbf{Mã TC} & \textbf{Kịch bản kiểm thử} & \textbf{Kết quả mong đợi} & \textbf{Trạng thái} \\
+    \midrule
+    TC-01 & Đăng ký, đăng nhập JWT & Trả về \texttt{accessToken} hợp lệ, API có Guard bảo vệ. & Đã chạy (Tuần 2) \\
+    TC-02 & Thu thập Telemetry 2 giây/lần & Lưu MongoDB \texttt{telemetries} và phát \texttt{telemetry:update}. & Đã chạy (Tuần 1--2) \\
+    TC-03 & Điều khiển Relay 2 chiều & Bắn MQTT \texttt{.../control}, mạch phản hồi \texttt{.../state}. & Đang ghép (Tuần 2) \\
+    TC-04 & Ngắt mạng thiết bị (LWT) & EMQX phát \texttt{\{"online": false\}}, mạch chạy Offline. & Tuần 3--5 \\
+    TC-05 & Phát hiện thiên địch Edge AI & Upload ảnh MinIO và bắn \texttt{alert:new} $< 5$ giây. & Tuần 3--5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Báo cáo kết quả kiểm thử}
+\textit{(Sẽ tổng hợp số liệu Pass/Fail, độ phủ unit test và ảnh minh chứng ở Tuần 5.)}

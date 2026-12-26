@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { getSocketUrl } from "@/lib/config";
 import type {
+  AlertNewEvent,
   DeviceStateEvent,
   DeviceStatusEvent,
   TelemetryUpdateEvent,
+  VisionCountEvent,
 } from "@/types/api";
 
 export type SocketConnectionState =
@@ -22,6 +24,8 @@ interface UseSwiftletSocketOptions {
   onTelemetryUpdate?: (event: TelemetryUpdateEvent) => void;
   onDeviceState?: (event: DeviceStateEvent) => void;
   onDeviceStatus?: (event: DeviceStatusEvent) => void;
+  onVisionCount?: (event: VisionCountEvent) => void;
+  onAlertNew?: (event: AlertNewEvent) => void;
 }
 
 export default function useSwiftletSocket({
@@ -30,6 +34,8 @@ export default function useSwiftletSocket({
   onTelemetryUpdate,
   onDeviceState,
   onDeviceStatus,
+  onVisionCount,
+  onAlertNew,
 }: UseSwiftletSocketOptions) {
   const [connectionState, setConnectionState] =
     useState<SocketConnectionState>("idle");
@@ -40,6 +46,8 @@ export default function useSwiftletSocket({
   const telemetryHandlerRef = useRef(onTelemetryUpdate);
   const deviceStateHandlerRef = useRef(onDeviceState);
   const deviceStatusHandlerRef = useRef(onDeviceStatus);
+  const visionCountHandlerRef = useRef(onVisionCount);
+  const alertNewHandlerRef = useRef(onAlertNew);
 
   useEffect(() => {
     houseIdRef.current = houseId;
@@ -56,6 +64,14 @@ export default function useSwiftletSocket({
   useEffect(() => {
     deviceStatusHandlerRef.current = onDeviceStatus;
   }, [onDeviceStatus]);
+
+  useEffect(() => {
+    visionCountHandlerRef.current = onVisionCount;
+  }, [onVisionCount]);
+
+  useEffect(() => {
+    alertNewHandlerRef.current = onAlertNew;
+  }, [onAlertNew]);
 
   useEffect(() => {
     if (!token) {
@@ -123,6 +139,14 @@ export default function useSwiftletSocket({
 
     socket.on("device:status", (payload: DeviceStatusEvent) => {
       deviceStatusHandlerRef.current?.(payload);
+    });
+
+    socket.on("vision:count", (payload: VisionCountEvent) => {
+      visionCountHandlerRef.current?.(payload);
+    });
+
+    socket.on("alert:new", (payload: AlertNewEvent) => {
+      alertNewHandlerRef.current?.(payload);
     });
 
     return () => {

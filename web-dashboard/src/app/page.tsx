@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -11,20 +11,29 @@ import {
   Volume2,
   Wind,
 } from "lucide-react";
+import AlertToast from "@/components/AlertToast";
+import AlertsSection from "@/components/AlertsSection";
 import DeviceControls from "@/components/DeviceControls";
 import HouseZoneManager from "@/components/HouseZoneManager";
 import MetricCard from "@/components/MetricCard";
 import Sidebar from "@/components/Sidebar";
 import TelemetryChart from "@/components/TelemetryChart";
+import ThresholdsForm from "@/components/ThresholdsForm";
+import VisionStatsSection from "@/components/VisionStatsSection";
 import useSwiftletSocket from "@/hooks/useSwiftletSocket";
+import { getAlertId, isAlertRead } from "@/lib/alerts";
 import {
   controlDeviceRequest,
   createHouseRequest,
   createHouseZoneRequest,
+  getAlertsRequest,
   getHousesRequest,
   getHouseTelemetryRequest,
   getHouseZonesRequest,
   getMeRequest,
+  getVisionCountsRequest,
+  markAlertReadRequest,
+  updateZoneThresholdsRequest,
 } from "@/lib/api";
 import { ApiError } from "@/lib/apiClient";
 import {
@@ -34,6 +43,8 @@ import {
   saveStoredUser,
 } from "@/lib/authStorage";
 import type {
+  AlertItem,
+  AlertNewEvent,
   ControllableDevice,
   ControlMode,
   CreateHousePayload,
@@ -46,6 +57,8 @@ import type {
   TelemetryRecord,
   TelemetryUpdateEvent,
   UserSummary,
+  VisionCountEvent,
+  VisionCountRecord,
   Zone,
   ZoneThresholds,
 } from "@/types/api";
@@ -168,6 +181,55 @@ export default function Home() {
   const [pendingDevice, setPendingDevice] =
     useState<ControllableDevice | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
+
+  // Sprint 3: Vision counts with zone filter
+  const [visionCounts, setVisionCounts] = useState<VisionCountRecord[]>([]);
+  const [visionZoneFilter, setVisionZoneFilter] = useState<string>("all");
+  const [isLoadingVision, setIsLoadingVision] = useState(false);
+  const [visionError, setVisionError] = useState<string | null>(null);
+
+  // Sprint 3: Alerts (keep known alerts in ref to prevent React 19 Strict Mode updater drift)
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const alertsRef = useRef<AlertItem[]>([]);
+  const [unreadAlertsCount, setUnreadAlertsCount] = useState(0);
+  const [alertsFilter, setAlertsFilter] = useState<"all" | "unread">("all");
+  const [isLoadingAlerts, setIsLoadingAlerts] = useState(false);
+  const [alertsError, setAlertsError] = useState<string | null>(null);
+  const [markingAlertId, setMarkingAlertId] = useState<string | null>(null);
+  const [selectedAlert, setSelectedAlert] = useState<AlertItem | null>(null);
+  const [toastAlert, setToastAlert] = useState<AlertItem | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    alertsRef.current = alerts;
+  }, [alerts]);
+
+  const showAlertToast = useCallback((alert: AlertItem) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setToastAlert(alert);
+    toastTimerRef.current = setTimeout(() => {
+      setToastAlert(null);
+      toastTimerRef.current = null;
+    }, 8000);
+  }, []);
+
+  const dismissAlertToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToastAlert(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleLogout = useCallback(() => {
     clearAuthSession();
@@ -388,6 +450,104 @@ export default function Home() {
     };
   }, [authReady, handleAuthError, selectedHouseId, selectedZoneId, token]);
 
+  // Sprint 3: Load vision counts history for selected house & zone filter
+  useEffect(() => {
+    if (!authReady || !token || !selectedHouseId) {
+      return;
+    }
+
+    let cancelled = false;
+    const activeHouseId = selectedHouseId;
+
+    async function loadVisionCounts() {
+      setIsLoadingVision(true);
+      setVisionError(null);
+      try {
+        const records = await getVisionCountsRequest(activeHouseId, {
+          zoneId: visionZoneFilter === "all" ? undefined : visionZoneFilter,
+        });
+        if (cancelled) {
+          return;
+        }
+        setVisionCounts(Array.isArray(records) ? records : []);
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error(`Failed to load vision counts for ${activeHouseId}:`, error);
+        if (!handleAuthError(error)) {
+          setVisionError(
+            error instanceof Error
+              ? error.message
+              : "Không thể tải dữ liệu thống kê chim yến."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingVision(false);
+        }
+      }
+    }
+
+    void loadVisionCounts();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, handleAuthError, selectedHouseId, token, visionZoneFilter]);
+
+  // Sprint 3: Load alerts for selected house & active filter
+  useEffect(() => {
+    if (!authReady || !token || !selectedHouseId) {
+      return;
+    }
+
+    let cancelled = false;
+    const activeHouseId = selectedHouseId;
+    const unreadOnly = alertsFilter === "unread";
+
+    async function loadAlerts() {
+      setIsLoadingAlerts(true);
+      setAlertsError(null);
+      try {
+        const list = await getAlertsRequest(activeHouseId, { unreadOnly });
+        if (cancelled) {
+          return;
+        }
+        const safeList = Array.isArray(list) ? list : [];
+        alertsRef.current = safeList;
+        setAlerts(safeList);
+        setUnreadAlertsCount(
+          unreadOnly
+            ? safeList.length
+            : safeList.filter((item) => !isAlertRead(item)).length
+        );
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error(`Failed to load alerts for ${activeHouseId}:`, error);
+        if (!handleAuthError(error)) {
+          setAlertsError(
+            error instanceof Error
+              ? error.message
+              : "Không thể tải danh sách cảnh báo."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingAlerts(false);
+        }
+      }
+    }
+
+    void loadAlerts();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [alertsFilter, authReady, handleAuthError, selectedHouseId, token]);
+
   const handleTelemetryUpdate = useCallback(
     (event: TelemetryUpdateEvent) => {
       if (!selectedHouseId || event.houseId !== selectedHouseId) {
@@ -435,12 +595,73 @@ export default function Home() {
     }));
   }, []);
 
+  const handleVisionCount = useCallback(
+    (event: VisionCountEvent) => {
+      if (!selectedHouseId || event.houseId !== selectedHouseId) {
+        return;
+      }
+      if (visionZoneFilter !== "all" && event.zoneId !== visionZoneFilter) {
+        return;
+      }
+
+      setVisionCounts((previous) => {
+        const exists = previous.some(
+          (item) => item.ts === event.ts && item.zoneId === event.zoneId
+        );
+        if (exists) {
+          return previous;
+        }
+        return [...previous, event].slice(-200);
+      });
+    },
+    [selectedHouseId, visionZoneFilter]
+  );
+
+  // Strict Mode-safe: check deduplication against alertsRef outside setState updaters
+  const handleAlertNew = useCallback(
+    (event: AlertNewEvent) => {
+      if (!selectedHouseId || event.houseId !== selectedHouseId) {
+        return;
+      }
+
+      const incomingId = getAlertId(event);
+      const readFlag = isAlertRead(event);
+      const normalizedAlert: AlertItem = {
+        ...event,
+        read: readFlag,
+        isRead: readFlag,
+      };
+
+      const alreadyExists = alertsRef.current.some(
+        (item) => getAlertId(item) === incomingId
+      );
+      if (alreadyExists) {
+        return;
+      }
+
+      if (alertsFilter === "all" || !readFlag) {
+        const nextAlerts = [normalizedAlert, ...alertsRef.current];
+        alertsRef.current = nextAlerts;
+        setAlerts(nextAlerts);
+      }
+
+      if (!readFlag) {
+        setUnreadAlertsCount((prev) => prev + 1);
+      }
+
+      showAlertToast(normalizedAlert);
+    },
+    [alertsFilter, selectedHouseId, showAlertToast]
+  );
+
   const { connectionState, lastError: socketError } = useSwiftletSocket({
     token,
     houseId: selectedHouseId,
     onTelemetryUpdate: handleTelemetryUpdate,
     onDeviceState: handleDeviceState,
     onDeviceStatus: handleDeviceStatus,
+    onVisionCount: handleVisionCount,
+    onAlertNew: handleAlertNew,
   });
 
   const selectedHouse = useMemo(
@@ -479,7 +700,15 @@ export default function Home() {
     setZones([]);
     setLatestTelemetry(null);
     setTelemetryHistory([]);
+    setVisionCounts([]);
+    setVisionZoneFilter("all");
+    alertsRef.current = [];
+    setAlerts([]);
+    setUnreadAlertsCount(0);
+    setSelectedAlert(null);
     setControlError(null);
+    setVisionError(null);
+    setAlertsError(null);
   }, []);
 
   const handleSelectZone = useCallback((zoneId: string) => {
@@ -499,6 +728,11 @@ export default function Home() {
         setZones([]);
         setLatestTelemetry(null);
         setTelemetryHistory([]);
+        setVisionCounts([]);
+        setVisionZoneFilter("all");
+        alertsRef.current = [];
+        setAlerts([]);
+        setUnreadAlertsCount(0);
       } catch (error) {
         if (handleAuthError(error)) {
           return;
@@ -547,7 +781,6 @@ export default function Home() {
           mode,
         });
 
-        // Apply immediate command confirmation; device:state event will overwrite with hardware state
         setDeviceStateMap((previous) => {
           const current =
             previous[result.deviceId]?.channels ?? DEFAULT_CHANNELS;
@@ -584,6 +817,84 @@ export default function Home() {
     [controllerDevice, handleAuthError]
   );
 
+  // Strict Mode-safe: read target state from alertsRef before calling state setters
+  const handleMarkAlertRead = useCallback(
+    async (alertId: string) => {
+      setMarkingAlertId(alertId);
+      setAlertsError(null);
+      try {
+        await markAlertReadRequest(alertId);
+
+        const target = alertsRef.current.find(
+          (item) => getAlertId(item) === alertId
+        );
+        const wasUnread = Boolean(target && !isAlertRead(target));
+
+        const nextAlerts =
+          alertsFilter === "unread"
+            ? alertsRef.current.filter((item) => getAlertId(item) !== alertId)
+            : alertsRef.current.map((item) =>
+                getAlertId(item) === alertId
+                  ? { ...item, read: true, isRead: true }
+                  : item
+              );
+
+        alertsRef.current = nextAlerts;
+        setAlerts(nextAlerts);
+
+        if (wasUnread) {
+          setUnreadAlertsCount((prev) => Math.max(0, prev - 1));
+        }
+
+        setSelectedAlert((prev) =>
+          prev && getAlertId(prev) === alertId
+            ? { ...prev, read: true, isRead: true }
+            : prev
+        );
+      } catch (error) {
+        console.error(`Failed to mark alert ${alertId} as read:`, error);
+        if (!handleAuthError(error)) {
+          setAlertsError(
+            error instanceof Error
+              ? error.message
+              : "Không thể đánh dấu cảnh báo đã đọc."
+          );
+        }
+      } finally {
+        setMarkingAlertId(null);
+      }
+    },
+    [alertsFilter, handleAuthError]
+  );
+
+  const handleSaveThresholds = useCallback(
+    async (zoneId: string, thresholds: ZoneThresholds) => {
+      try {
+        const updatedZone = await updateZoneThresholdsRequest(
+          zoneId,
+          thresholds
+        );
+        setZones((previous) =>
+          previous.map((zone) =>
+            zone.zoneId === zoneId
+              ? {
+                  ...zone,
+                  thresholds: updatedZone.thresholds ?? thresholds,
+                }
+              : zone
+          )
+        );
+      } catch (error) {
+        console.error(`Failed to update thresholds for ${zoneId}:`, error);
+        if (handleAuthError(error)) {
+          return;
+        }
+        throw error;
+      }
+    },
+    [handleAuthError]
+  );
+
   if (!authReady) {
     return (
       <main className="login-page">
@@ -600,6 +911,7 @@ export default function Home() {
       <Sidebar
         user={user}
         connectionState={connectionState}
+        unreadAlertsCount={unreadAlertsCount}
         onLogout={handleLogout}
       />
 
@@ -693,7 +1005,44 @@ export default function Home() {
           }
           onControl={handleControlDevice}
         />
+
+        <VisionStatsSection
+          counts={visionCounts}
+          zones={zones}
+          selectedZoneId={visionZoneFilter}
+          isLoading={isLoadingVision}
+          errorMessage={visionError}
+          onChangeZoneFilter={setVisionZoneFilter}
+        />
+
+        <AlertsSection
+          alerts={alerts}
+          unreadCount={unreadAlertsCount}
+          filter={alertsFilter}
+          isLoading={isLoadingAlerts}
+          errorMessage={alertsError}
+          markingAlertId={markingAlertId}
+          selectedAlert={selectedAlert}
+          onChangeFilter={setAlertsFilter}
+          onMarkRead={handleMarkAlertRead}
+          onSelectAlert={setSelectedAlert}
+        />
+
+        <ThresholdsForm
+          key={selectedZone?.zoneId ?? "no-zone"}
+          zone={selectedZone}
+          onSave={handleSaveThresholds}
+        />
       </main>
+
+      <AlertToast
+        alert={toastAlert}
+        onDismiss={dismissAlertToast}
+        onViewDetail={(alert) => {
+          dismissAlertToast();
+          setSelectedAlert(alert);
+        }}
+      />
     </div>
   );
 }

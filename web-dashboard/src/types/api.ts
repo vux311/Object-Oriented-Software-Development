@@ -127,3 +127,46 @@ export interface DeviceStatusEvent {
   online: boolean;
   ts: number;
 }
+
+export interface VisionCountRecord {
+  _id?: string;
+  houseId: string;
+  zoneId: string;
+  deviceId?: string;
+  in: number;
+  out: number;
+  totalInToday: number;
+  totalOutToday: number;
+  ts: number;
+}
+
+export type VisionCountEvent = VisionCountRecord;
+
+export type AlertType =
+  | "THRESHOLD_BREACH"
+  | "PREDATOR_DETECTED"
+  | "AUDIO_FAILURE"
+  | "DEVICE_OFFLINE"
+  | "FLOCK_DROP";
+
+export type AlertSeverity = "low" | "medium" | "high" | "critical" | string;
+
+export interface AlertItem {
+  id?: string;
+  _id?: string;
+  houseId: string;
+  zoneId?: string;
+  alertType: AlertType;
+  severity: AlertSeverity;
+  message: string;
+  imageUrl?: string | null;
+  label?: string;
+  confidence?: number;
+  read?: boolean;
+  isRead?: boolean;
+  ts: number;
+}
+
+export type AlertNewEvent = AlertItem;
+
+export type UpdateThresholdsPayload = ZoneThresholds;

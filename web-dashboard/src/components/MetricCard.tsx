@@ -1,9 +1,9 @@
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, MinusCircle } from "lucide-react";
 import type { SensorStatus } from "@/types/telemetry";
 
 interface MetricCardProps {
   title: string;
-  value: number;
+  value: number | null;
   unit: string;
   warningLabel: string;
   status: SensorStatus;
@@ -18,7 +18,8 @@ export default function MetricCard({
   status,
   icon,
 }: MetricCardProps) {
-  const isWarning = status === "warning";
+  const hasValue = value !== null && Number.isFinite(value);
+  const isWarning = hasValue && status === "warning";
 
   return (
     <article className={`metric-card ${isWarning ? "warning" : ""}`}>
@@ -28,18 +29,22 @@ export default function MetricCard({
       </div>
 
       <div className="metric-value">
-        {value}
+        {hasValue ? value : "--"}
         <span>{unit}</span>
       </div>
 
       <div className="metric-footer">
-        {isWarning ? (
+        {!hasValue ? (
+          <MinusCircle size={15} />
+        ) : isWarning ? (
           <AlertTriangle size={15} />
         ) : (
           <CheckCircle2 size={15} />
         )}
         <span>
-          {isWarning ? "Vượt ngưỡng" : "Trong ngưỡng"}: {warningLabel}
+          {!hasValue
+            ? `Chờ dữ liệu · ${warningLabel}`
+            : `${isWarning ? "Vượt ngưỡng" : "Trong ngưỡng"}: ${warningLabel}`}
         </span>
       </div>
     </article>

@@ -3,6 +3,7 @@ export interface Telemetry {
   hum: number;
   light: number;
   co2: number;
+  soundDb: number;
 }
 
 export type SensorStatus = "normal" | "warning";

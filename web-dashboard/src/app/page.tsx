@@ -1,93 +1,698 @@
 "use client";
 
-import Sidebar from "@/components/Sidebar";
-import MetricCard from "@/components/MetricCard";
-import TelemetryChart from "@/components/TelemetryChart";
-import useMockTelemetry from "@/hooks/useMockTelemetry";
-import type { SensorConfig } from "@/types/telemetry";
-import DeviceControls from "@/components/DeviceControls";
-
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
-  Thermometer,
+  AlertCircle,
   Droplets,
+  Loader2,
   Sun,
+  Thermometer,
+  Volume2,
   Wind,
 } from "lucide-react";
+import DeviceControls from "@/components/DeviceControls";
+import HouseZoneManager from "@/components/HouseZoneManager";
+import MetricCard from "@/components/MetricCard";
+import Sidebar from "@/components/Sidebar";
+import TelemetryChart from "@/components/TelemetryChart";
+import useSwiftletSocket from "@/hooks/useSwiftletSocket";
+import {
+  controlDeviceRequest,
+  createHouseRequest,
+  createHouseZoneRequest,
+  getHousesRequest,
+  getHouseTelemetryRequest,
+  getHouseZonesRequest,
+  getMeRequest,
+} from "@/lib/api";
+import { ApiError } from "@/lib/apiClient";
+import {
+  clearAuthSession,
+  getAccessToken,
+  getStoredUser,
+  saveStoredUser,
+} from "@/lib/authStorage";
+import type {
+  ControllableDevice,
+  ControlMode,
+  CreateHousePayload,
+  CreateZonePayload,
+  DeviceChannels,
+  DeviceStateEvent,
+  DeviceStatusEvent,
+  House,
+  RelayState,
+  TelemetryRecord,
+  TelemetryUpdateEvent,
+  UserSummary,
+  Zone,
+  ZoneThresholds,
+} from "@/types/api";
+import type { SensorConfig, Telemetry, TelemetryPoint } from "@/types/telemetry";
 
-const sensors: SensorConfig[] = [
-  {
-    key: "temp",
-    title: "Nhiệt độ",
-    unit: "°C",
-    warningLabel: "Tối đa 31°C",
-    getStatus: (value) => value > 31 ? "warning" : "normal",
-  },
-  {
-    key: "hum",
-    title: "Độ ẩm",
-    unit: "%",
-    warningLabel: "Tối thiểu 75%",
-    getStatus: (value) => value < 75 ? "warning" : "normal",
-  },
-  {
-    key: "light",
-    title: "Ánh sáng",
-    unit: "Lux",
-    warningLabel: "Tối đa 5 Lux",
-    getStatus: (value) => value > 5 ? "warning" : "normal",
-  },
-  {
-    key: "co2",
-    title: "CO2",
-    unit: "ppm",
-    warningLabel: "Tối đa 1000 ppm",
-    getStatus: (value) => value > 1000 ? "warning" : "normal",
-  },
-];
+const DEFAULT_THRESHOLDS: ZoneThresholds = {
+  tempMax: 31,
+  humMin: 75,
+  lightMax: 5,
+  co2Max: 1000,
+  soundMin: 40,
+};
+
+const DEFAULT_CHANNELS: DeviceChannels = {
+  mist: { state: "OFF", mode: "AUTO" },
+  fan: { state: "OFF", mode: "AUTO" },
+  heater: { state: "OFF", mode: "AUTO" },
+  audio: { state: "OFF", mode: "AUTO" },
+};
 
 const sensorIcons = {
   temp: <Thermometer size={21} />,
   hum: <Droplets size={21} />,
   light: <Sun size={21} />,
   co2: <Wind size={21} />,
+  soundDb: <Volume2 size={21} />,
 };
 
+function formatUnixTime(tsSeconds: number): string {
+  const millis = tsSeconds > 1_000_000_000_000 ? tsSeconds : tsSeconds * 1000;
+  return new Date(millis).toLocaleTimeString("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function recordToPoint(record: TelemetryRecord): TelemetryPoint {
+  const timestamp =
+    record.ts > 1_000_000_000_000 ? record.ts : record.ts * 1000;
+  return {
+    temp: record.temp,
+    hum: record.hum,
+    light: record.light,
+    co2: record.co2,
+    soundDb: record.soundDb,
+    timestamp,
+    time: formatUnixTime(record.ts),
+  };
+}
+
+function buildSensors(thresholds: ZoneThresholds): SensorConfig[] {
+  return [
+    {
+      key: "temp",
+      title: "Nhiệt độ",
+      unit: "°C",
+      warningLabel: `Tối đa ${thresholds.tempMax}°C`,
+      getStatus: (value) => (value > thresholds.tempMax ? "warning" : "normal"),
+    },
+    {
+      key: "hum",
+      title: "Độ ẩm",
+      unit: "%",
+      warningLabel: `Tối thiểu ${thresholds.humMin}%`,
+      getStatus: (value) => (value < thresholds.humMin ? "warning" : "normal"),
+    },
+    {
+      key: "light",
+      title: "Ánh sáng",
+      unit: "Lux",
+      warningLabel: `Tối đa ${thresholds.lightMax} Lux`,
+      getStatus: (value) =>
+        value > thresholds.lightMax ? "warning" : "normal",
+    },
+    {
+      key: "co2",
+      title: "CO2",
+      unit: "ppm",
+      warningLabel: `Tối đa ${thresholds.co2Max} ppm`,
+      getStatus: (value) => (value > thresholds.co2Max ? "warning" : "normal"),
+    },
+    {
+      key: "soundDb",
+      title: "Âm thanh",
+      unit: "dB",
+      warningLabel: `Tối thiểu ${thresholds.soundMin} dB`,
+      getStatus: (value) =>
+        value < thresholds.soundMin ? "warning" : "normal",
+    },
+  ];
+}
+
 export default function Home() {
-  const { telemetry, history } = useMockTelemetry();
+  const router = useRouter();
+
+  const [authReady, setAuthReady] = useState(false);
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserSummary | null>(null);
+
+  const [houses, setHouses] = useState<House[]>([]);
+  const [selectedHouseId, setSelectedHouseId] = useState<string | null>(null);
+  const [zones, setZones] = useState<Zone[]>([]);
+  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+
+  const [isLoadingHouses, setIsLoadingHouses] = useState(false);
+  const [isLoadingZones, setIsLoadingZones] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
+  const [latestTelemetry, setLatestTelemetry] = useState<Telemetry | null>(null);
+  const [telemetryHistory, setTelemetryHistory] = useState<TelemetryPoint[]>([]);
+
+  const [deviceStateMap, setDeviceStateMap] = useState<
+    Record<string, { channels: DeviceChannels; ts: number }>
+  >({});
+  const [deviceStatusMap, setDeviceStatusMap] = useState<
+    Record<string, { online: boolean; ts: number }>
+  >({});
+
+  const [pendingDevice, setPendingDevice] =
+    useState<ControllableDevice | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+
+  const handleLogout = useCallback(() => {
+    clearAuthSession();
+    setToken(null);
+    setUser(null);
+    router.replace("/login");
+  }, [router]);
+
+  const handleAuthError = useCallback(
+    (error: unknown): boolean => {
+      if (error instanceof ApiError && error.status === 401) {
+        clearAuthSession();
+        setToken(null);
+        router.replace("/login");
+        return true;
+      }
+      return false;
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function bootstrapAuth() {
+      const accessToken = getAccessToken();
+      if (!accessToken) {
+        router.replace("/login");
+        return;
+      }
+
+      const cachedUser = getStoredUser();
+      if (cachedUser) {
+        setUser(cachedUser);
+      }
+
+      try {
+        const profile = await getMeRequest();
+        if (cancelled) {
+          return;
+        }
+        const summary: UserSummary = {
+          id: profile.id,
+          email: profile.email,
+          fullName: profile.fullName,
+        };
+        saveStoredUser(summary);
+        setUser(summary);
+        setToken(accessToken);
+        setAuthReady(true);
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error("Failed to verify session:", error);
+        if (!handleAuthError(error)) {
+          setDashboardError(
+            error instanceof Error
+              ? error.message
+              : "Không thể xác thực phiên đăng nhập."
+          );
+          setToken(accessToken);
+          setAuthReady(true);
+        }
+      }
+    }
+
+    void bootstrapAuth();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [handleAuthError, router]);
+
+  useEffect(() => {
+    if (!authReady || !token) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadHouses() {
+      setIsLoadingHouses(true);
+      setDashboardError(null);
+      try {
+        const list = await getHousesRequest();
+        if (cancelled) {
+          return;
+        }
+        setHouses(list);
+        setSelectedHouseId((prev) =>
+          prev && list.some((house) => house.houseId === prev)
+            ? prev
+            : (list[0]?.houseId ?? null)
+        );
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error("Failed to load houses:", error);
+        if (!handleAuthError(error)) {
+          setDashboardError(
+            error instanceof Error
+              ? error.message
+              : "Không thể tải danh sách nhà yến."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingHouses(false);
+        }
+      }
+    }
+
+    void loadHouses();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, handleAuthError, token]);
+
+  useEffect(() => {
+    if (!authReady || !token || !selectedHouseId) {
+      return;
+    }
+
+    let cancelled = false;
+    const activeHouseId = selectedHouseId;
+
+    async function loadZones() {
+      setIsLoadingZones(true);
+      setDashboardError(null);
+      try {
+        const list = await getHouseZonesRequest(activeHouseId);
+        if (cancelled) {
+          return;
+        }
+        setZones(list);
+        setSelectedZoneId((prev) =>
+          prev && list.some((zone) => zone.zoneId === prev)
+            ? prev
+            : (list[0]?.zoneId ?? null)
+        );
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error(`Failed to load zones for ${activeHouseId}:`, error);
+        if (!handleAuthError(error)) {
+          setDashboardError(
+            error instanceof Error
+              ? error.message
+              : "Không thể tải danh sách tầng/thiết bị."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingZones(false);
+        }
+      }
+    }
+
+    void loadZones();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, handleAuthError, selectedHouseId, token]);
+
+  useEffect(() => {
+    if (!authReady || !token || !selectedHouseId || !selectedZoneId) {
+      return;
+    }
+
+    let cancelled = false;
+    const activeHouseId = selectedHouseId;
+    const activeZoneId = selectedZoneId;
+
+    async function loadTelemetryHistory() {
+      try {
+        const records = await getHouseTelemetryRequest(activeHouseId, {
+          zoneId: activeZoneId,
+          limit: 100,
+        });
+        if (cancelled) {
+          return;
+        }
+        const ordered = [...records].reverse();
+        setTelemetryHistory(ordered.map(recordToPoint));
+        const newest = ordered[ordered.length - 1];
+        setLatestTelemetry(
+          newest
+            ? {
+                temp: newest.temp,
+                hum: newest.hum,
+                light: newest.light,
+                co2: newest.co2,
+                soundDb: newest.soundDb,
+              }
+            : null
+        );
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error(
+          `Failed to load telemetry for ${activeHouseId}/${activeZoneId}:`,
+          error
+        );
+        handleAuthError(error);
+      }
+    }
+
+    void loadTelemetryHistory();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, handleAuthError, selectedHouseId, selectedZoneId, token]);
+
+  const handleTelemetryUpdate = useCallback(
+    (event: TelemetryUpdateEvent) => {
+      if (!selectedHouseId || event.houseId !== selectedHouseId) {
+        return;
+      }
+      if (selectedZoneId && event.zoneId !== selectedZoneId) {
+        return;
+      }
+
+      const point = recordToPoint(event);
+      setLatestTelemetry({
+        temp: event.temp,
+        hum: event.hum,
+        light: event.light,
+        co2: event.co2,
+        soundDb: event.soundDb,
+      });
+      setTelemetryHistory((previous) => [...previous, point].slice(-450));
+    },
+    [selectedHouseId, selectedZoneId]
+  );
+
+  const handleDeviceState = useCallback((event: DeviceStateEvent) => {
+    setDeviceStateMap((previous) => ({
+      ...previous,
+      [event.deviceId]: {
+        channels: {
+          mist: event.mist,
+          fan: event.fan,
+          heater: event.heater,
+          audio: event.audio,
+        },
+        ts: event.ts,
+      },
+    }));
+  }, []);
+
+  const handleDeviceStatus = useCallback((event: DeviceStatusEvent) => {
+    setDeviceStatusMap((previous) => ({
+      ...previous,
+      [event.deviceId]: {
+        online: event.online,
+        ts: event.ts,
+      },
+    }));
+  }, []);
+
+  const { connectionState, lastError: socketError } = useSwiftletSocket({
+    token,
+    houseId: selectedHouseId,
+    onTelemetryUpdate: handleTelemetryUpdate,
+    onDeviceState: handleDeviceState,
+    onDeviceStatus: handleDeviceStatus,
+  });
+
+  const selectedHouse = useMemo(
+    () => houses.find((house) => house.houseId === selectedHouseId) ?? null,
+    [houses, selectedHouseId]
+  );
+
+  const selectedZone = useMemo(
+    () => zones.find((zone) => zone.zoneId === selectedZoneId) ?? null,
+    [zones, selectedZoneId]
+  );
+
+  const controllerDevice = useMemo(
+    () =>
+      selectedZone?.devices.find((device) => device.type === "controller") ??
+      null,
+    [selectedZone]
+  );
+
+  const activeThresholds = selectedZone?.thresholds ?? DEFAULT_THRESHOLDS;
+  const sensors = useMemo(
+    () => buildSensors(activeThresholds),
+    [activeThresholds]
+  );
+
+  const controllerStateEntry = controllerDevice
+    ? deviceStateMap[controllerDevice.deviceId]
+    : undefined;
+  const controllerStatusEntry = controllerDevice
+    ? deviceStatusMap[controllerDevice.deviceId]
+    : undefined;
+
+  const handleSelectHouse = useCallback((houseId: string) => {
+    setSelectedHouseId(houseId);
+    setSelectedZoneId(null);
+    setZones([]);
+    setLatestTelemetry(null);
+    setTelemetryHistory([]);
+    setControlError(null);
+  }, []);
+
+  const handleSelectZone = useCallback((zoneId: string) => {
+    setSelectedZoneId(zoneId);
+    setLatestTelemetry(null);
+    setTelemetryHistory([]);
+    setControlError(null);
+  }, []);
+
+  const handleCreateHouse = useCallback(
+    async (payload: CreateHousePayload) => {
+      try {
+        const created = await createHouseRequest(payload);
+        setHouses((previous) => [created, ...previous]);
+        setSelectedHouseId(created.houseId);
+        setSelectedZoneId(null);
+        setZones([]);
+        setLatestTelemetry(null);
+        setTelemetryHistory([]);
+      } catch (error) {
+        if (handleAuthError(error)) {
+          return;
+        }
+        throw error;
+      }
+    },
+    [handleAuthError]
+  );
+
+  const handleCreateZone = useCallback(
+    async (houseId: string, payload: CreateZonePayload) => {
+      try {
+        const created = await createHouseZoneRequest(houseId, payload);
+        setZones((previous) => [...previous, created]);
+        setSelectedZoneId(created.zoneId);
+        setLatestTelemetry(null);
+        setTelemetryHistory([]);
+      } catch (error) {
+        if (handleAuthError(error)) {
+          return;
+        }
+        throw error;
+      }
+    },
+    [handleAuthError]
+  );
+
+  const handleControlDevice = useCallback(
+    async (
+      device: ControllableDevice,
+      state: RelayState,
+      mode: ControlMode
+    ) => {
+      if (!controllerDevice) {
+        setControlError("Tầng hiện tại chưa có thiết bị điều khiển.");
+        return;
+      }
+
+      setPendingDevice(device);
+      setControlError(null);
+      try {
+        const result = await controlDeviceRequest(controllerDevice.deviceId, {
+          device,
+          state,
+          mode,
+        });
+
+        // Apply immediate command confirmation; device:state event will overwrite with hardware state
+        setDeviceStateMap((previous) => {
+          const current =
+            previous[result.deviceId]?.channels ?? DEFAULT_CHANNELS;
+          return {
+            ...previous,
+            [result.deviceId]: {
+              channels: {
+                ...current,
+                [result.device]: {
+                  state: result.state,
+                  mode: result.mode,
+                },
+              },
+              ts: Math.floor(Date.now() / 1000),
+            },
+          };
+        });
+      } catch (error) {
+        console.error(
+          `Failed to control device ${controllerDevice.deviceId} (${device}):`,
+          error
+        );
+        if (!handleAuthError(error)) {
+          setControlError(
+            error instanceof Error
+              ? error.message
+              : "Không thể gửi lệnh điều khiển thiết bị."
+          );
+        }
+      } finally {
+        setPendingDevice(null);
+      }
+    },
+    [controllerDevice, handleAuthError]
+  );
+
+  if (!authReady) {
+    return (
+      <main className="login-page">
+        <div className="auth-loading">
+          <Loader2 size={24} className="spin-icon" />
+          <span>Đang kiểm tra phiên đăng nhập...</span>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <div className="dashboard-layout">
-      <Sidebar />
+      <Sidebar
+        user={user}
+        connectionState={connectionState}
+        onLogout={handleLogout}
+      />
 
-      <main className="main-content">
+      <main className="main-content" id="overview">
         <header className="page-header">
           <div>
-            <h1>Nhà yến house_01</h1>
-            <p>Khu vực zone_floor1</p>
+            <h1>
+              {selectedHouse ? selectedHouse.name : "Chưa có nhà yến"}
+            </h1>
+            <p>
+              {selectedHouse
+                ? `${selectedHouse.location}${
+                    selectedZone ? ` · ${selectedZone.name}` : ""
+                  }`
+                : "Hãy tạo nhà yến đầu tiên để bắt đầu giám sát môi trường"}
+            </p>
           </div>
 
-          <div className="header-status">
+          <div
+            className={`header-status ${
+              connectionState === "connected"
+                ? "connected"
+                : connectionState === "error" ||
+                    connectionState === "disconnected"
+                  ? "offline"
+                  : ""
+            }`}
+          >
             <span className="status-dot" />
-            Dữ liệu giả lập
+            {connectionState === "connected"
+              ? "Realtime trực tuyến"
+              : connectionState === "connecting"
+                ? "Đang kết nối Socket.IO..."
+                : "Mất kết nối realtime"}
           </div>
         </header>
 
-        <section className="metric-grid">
-          {sensors.map((sensor) => (
-            <MetricCard
-              key={sensor.key}
-              title={sensor.title}
-              value={telemetry[sensor.key]}
-              unit={sensor.unit}
-              warningLabel={sensor.warningLabel}
-              status={sensor.getStatus(telemetry[sensor.key])}
-              icon={sensorIcons[sensor.key]}
-            />
-          ))}
+        {(dashboardError || socketError) && (
+          <div className="inline-alert error" role="alert">
+            <AlertCircle size={16} />
+            <span>{dashboardError ?? `WebSocket: ${socketError}`}</span>
+          </div>
+        )}
+
+        <HouseZoneManager
+          houses={houses}
+          selectedHouseId={selectedHouseId}
+          zones={zones}
+          selectedZoneId={selectedZoneId}
+          deviceStatusMap={deviceStatusMap}
+          isLoadingHouses={isLoadingHouses}
+          isLoadingZones={isLoadingZones}
+          onSelectHouse={handleSelectHouse}
+          onSelectZone={handleSelectZone}
+          onCreateHouse={handleCreateHouse}
+          onCreateZone={handleCreateZone}
+        />
+
+        <section className="metric-grid metric-grid-5">
+          {sensors.map((sensor) => {
+            const value = latestTelemetry ? latestTelemetry[sensor.key] : null;
+            return (
+              <MetricCard
+                key={sensor.key}
+                title={sensor.title}
+                value={value}
+                unit={sensor.unit}
+                warningLabel={sensor.warningLabel}
+                status={value !== null ? sensor.getStatus(value) : "normal"}
+                icon={sensorIcons[sensor.key]}
+              />
+            );
+          })}
         </section>
 
-        <TelemetryChart history={history} />
-        <DeviceControls />
+        <TelemetryChart
+          history={telemetryHistory}
+          thresholds={activeThresholds}
+        />
+
+        <DeviceControls
+          controllerDeviceId={controllerDevice?.deviceId ?? null}
+          controllerOnline={controllerStatusEntry?.online ?? null}
+          channels={controllerStateEntry?.channels ?? null}
+          pendingDevice={pendingDevice}
+          errorMessage={controlError}
+          lastUpdatedLabel={
+            controllerStateEntry
+              ? formatUnixTime(controllerStateEntry.ts)
+              : null
+          }
+          onControl={handleControlDevice}
+        />
       </main>
     </div>
   );

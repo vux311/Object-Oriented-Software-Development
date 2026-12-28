@@ -6,7 +6,7 @@ import argparse
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 from dotenv import load_dotenv
 
@@ -19,7 +19,16 @@ DEFAULT_TRACKER_CONFIG = "bytetrack.yaml"
 DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
 DEFAULT_DAILY_STATE_PATH = "state/daily_count_state.json"
 
+DEFAULT_PREDATOR_MODEL_PATH = "models/predator_best.pt"
+DEFAULT_PREDATOR_CONFIDENCE_THRESHOLD = 0.7
+DEFAULT_PREDATOR_CONSECUTIVE_FRAMES = 3
+DEFAULT_PREDATOR_COOLDOWN_SEC = 20.0
+DEFAULT_PREDATOR_FRAME_STRIDE = 1
+DEFAULT_MEDIA_UPLOAD_TIMEOUT_SEC = 10.0
+DEFAULT_PREDATOR_SNAPSHOT_DIR = "output/alerts"
+
 Point2D = Tuple[int, int]
+VideoSource = Union[int, str]
 
 
 @dataclass(frozen=True)
@@ -46,13 +55,54 @@ class MqttConfig:
             f"{self.device_id}/vision/count"
         )
 
+    @property
+    def vision_alert_topic(self) -> str:
+        """Return MQTT alert topic matching docs/contracts.md section 2.4."""
+        return (
+            f"swiftlet/{self.house_id}/{self.zone_id}/"
+            f"{self.device_id}/vision/alert"
+        )
+
+
+@dataclass(frozen=True)
+class PredatorAlertConfig:
+    """Configuration for predator detection, MinIO upload, and vision/alert."""
+
+    enabled: bool = False
+    model_path: str = DEFAULT_PREDATOR_MODEL_PATH
+    confidence_threshold: float = DEFAULT_PREDATOR_CONFIDENCE_THRESHOLD
+    consecutive_frames: int = DEFAULT_PREDATOR_CONSECUTIVE_FRAMES
+    cooldown_sec: float = DEFAULT_PREDATOR_COOLDOWN_SEC
+    frame_stride: int = DEFAULT_PREDATOR_FRAME_STRIDE
+    backend_url: str = ""
+    auth_token: Optional[str] = None
+    upload_timeout_sec: float = DEFAULT_MEDIA_UPLOAD_TIMEOUT_SEC
+    snapshot_dir: Optional[Path] = None
+
+
+def resolve_video_source(source: str) -> Tuple[VideoSource, bool]:
+    """Resolve VIDEO_SOURCE into an OpenCV capture target and whether it is a live stream.
+
+    Supports:
+    - Webcam index strings (e.g., '0', '1') -> (int, True)
+    - Network stream URLs (rtsp://, rtsps://, http://, https://) -> (str, True)
+    - Local video file paths -> (str, False)
+    """
+    cleaned = source.strip()
+    if cleaned.isdigit():
+        return int(cleaned), True
+    lowered = cleaned.lower()
+    if lowered.startswith(("rtsp://", "rtsps://", "http://", "https://")):
+        return cleaned, True
+    return cleaned, False
+
 
 @dataclass(frozen=True)
 class AppConfig:
-    """Top-level runtime configuration for the bird-counting demo."""
+    """Top-level runtime configuration for the AI Vision pipeline."""
 
     source_path: Path
-    output_path: Path
+    output_path: Optional[Path]
     model_path: str
     confidence_threshold: float
     tracker_config: str
@@ -62,6 +112,8 @@ class AppConfig:
     mqtt: MqttConfig
     state_path: Path = Path(DEFAULT_DAILY_STATE_PATH)
     timezone: str = DEFAULT_TIMEZONE
+    source_raw: str = ""
+    predator: PredatorAlertConfig = PredatorAlertConfig()
 
 
 def _parse_bool(value: Optional[str], default: bool = False) -> bool:
@@ -117,13 +169,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--source",
         type=str,
         default=None,
-        help="Path to the input local video file (overrides VIDEO_SOURCE).",
+        help=(
+            "Input video path, webcam index (e.g. '0'), or IP camera RTSP/HTTP URL "
+            "(overrides VIDEO_SOURCE)."
+        ),
     )
     parser.add_argument(
         "--output",
         type=str,
         default=None,
         help="Path to save the annotated output video (overrides OUTPUT_VIDEO_PATH).",
+    )
+    parser.add_argument(
+        "--no-save-video",
+        action="store_true",
+        help="Disable writing annotated output video (useful for live webcam/IP camera).",
     )
     parser.add_argument(
         "--model",
@@ -180,6 +240,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "(overrides DAILY_STATE_PATH, default: ai-edge/state/daily_count_state.json)."
         ),
     )
+    parser.add_argument(
+        "--enable-predator",
+        action="store_true",
+        help="Enable predator detection & vision/alert pipeline (overrides PREDATOR_ALERT_ENABLED).",
+    )
+    parser.add_argument(
+        "--predator-model",
+        type=str,
+        default=None,
+        help="Path to trained predator YOLOv8 weights (overrides PREDATOR_MODEL_PATH).",
+    )
+    parser.add_argument(
+        "--predator-conf",
+        type=float,
+        default=None,
+        help="Predator alert confidence threshold in (0, 1] (default: 0.7).",
+    )
+    parser.add_argument(
+        "--backend-url",
+        type=str,
+        default=None,
+        help="SwiftletCare backend base URL for /api/media/upload (overrides BACKEND_URL).",
+    )
     return parser
 
 
@@ -208,6 +291,7 @@ def load_config(argv: Optional[list[str]] = None) -> AppConfig:
         or os.getenv("OUTPUT_VIDEO_PATH", "").strip()
         or DEFAULT_OUTPUT_PATH
     )
+    output_path: Optional[Path] = None if args.no_save_video else Path(output_str)
     model_path = (
         args.model
         or os.getenv("MODEL_PATH", "").strip()
@@ -290,9 +374,97 @@ def load_config(argv: Optional[list[str]] = None) -> AppConfig:
     state_path = Path(state_path_str) if state_path_str else default_state_path
     timezone_name = os.getenv("TIMEZONE", "").strip() or DEFAULT_TIMEZONE
 
+    predator_enabled = (
+        args.enable_predator
+        or (args.predator_model is not None)
+        or _parse_bool(os.getenv("PREDATOR_ALERT_ENABLED"), default=False)
+    )
+    raw_predator_model = (
+        args.predator_model
+        or os.getenv("PREDATOR_MODEL_PATH", "").strip()
+        or DEFAULT_PREDATOR_MODEL_PATH
+    )
+    predator_model_candidate = Path(raw_predator_model)
+    if not predator_model_candidate.is_absolute() and not predator_model_candidate.exists():
+        ai_edge_relative = Path(__file__).resolve().parent / raw_predator_model
+        if ai_edge_relative.exists():
+            raw_predator_model = str(ai_edge_relative)
+
+    predator_conf = (
+        args.predator_conf
+        if args.predator_conf is not None
+        else _parse_float(
+            os.getenv("PREDATOR_CONFIDENCE_THRESHOLD"),
+            DEFAULT_PREDATOR_CONFIDENCE_THRESHOLD,
+            "PREDATOR_CONFIDENCE_THRESHOLD",
+        )
+    )
+    if not 0.0 < predator_conf <= 1.0:
+        raise ValueError(
+            f"PREDATOR_CONFIDENCE_THRESHOLD must be in (0, 1], got {predator_conf}."
+        )
+
+    predator_consecutive_frames = _parse_int(
+        os.getenv("PREDATOR_CONSECUTIVE_FRAMES"),
+        DEFAULT_PREDATOR_CONSECUTIVE_FRAMES,
+        "PREDATOR_CONSECUTIVE_FRAMES",
+    )
+    if predator_consecutive_frames < 1:
+        raise ValueError("PREDATOR_CONSECUTIVE_FRAMES must be >= 1.")
+
+    predator_cooldown_sec = _parse_float(
+        os.getenv("PREDATOR_COOLDOWN_SEC"),
+        DEFAULT_PREDATOR_COOLDOWN_SEC,
+        "PREDATOR_COOLDOWN_SEC",
+    )
+    if predator_cooldown_sec < 0.0:
+        raise ValueError("PREDATOR_COOLDOWN_SEC must be >= 0.")
+
+    predator_frame_stride = _parse_int(
+        os.getenv("PREDATOR_FRAME_STRIDE"),
+        DEFAULT_PREDATOR_FRAME_STRIDE,
+        "PREDATOR_FRAME_STRIDE",
+    )
+    if predator_frame_stride < 1:
+        raise ValueError("PREDATOR_FRAME_STRIDE must be >= 1.")
+
+    backend_url = (
+        args.backend_url
+        if args.backend_url is not None
+        else os.getenv("BACKEND_URL", "")
+    ).strip().rstrip("/")
+    backend_auth_token = os.getenv("BACKEND_AUTH_TOKEN", "").strip() or None
+    media_upload_timeout_sec = _parse_float(
+        os.getenv("MEDIA_UPLOAD_TIMEOUT_SEC"),
+        DEFAULT_MEDIA_UPLOAD_TIMEOUT_SEC,
+        "MEDIA_UPLOAD_TIMEOUT_SEC",
+    )
+    if media_upload_timeout_sec <= 0.0:
+        raise ValueError("MEDIA_UPLOAD_TIMEOUT_SEC must be positive.")
+
+    snapshot_dir_str = os.getenv("PREDATOR_SNAPSHOT_DIR", "").strip()
+    snapshot_dir: Optional[Path] = (
+        Path(snapshot_dir_str)
+        if snapshot_dir_str
+        else (Path(__file__).resolve().parent / DEFAULT_PREDATOR_SNAPSHOT_DIR)
+    )
+
+    predator_config = PredatorAlertConfig(
+        enabled=predator_enabled,
+        model_path=raw_predator_model,
+        confidence_threshold=predator_conf,
+        consecutive_frames=predator_consecutive_frames,
+        cooldown_sec=predator_cooldown_sec,
+        frame_stride=predator_frame_stride,
+        backend_url=backend_url,
+        auth_token=backend_auth_token,
+        upload_timeout_sec=media_upload_timeout_sec,
+        snapshot_dir=snapshot_dir,
+    )
+
     return AppConfig(
         source_path=Path(source_str),
-        output_path=Path(output_str),
+        output_path=output_path,
         model_path=model_path,
         confidence_threshold=confidence,
         tracker_config=tracker_config,
@@ -302,4 +474,6 @@ def load_config(argv: Optional[list[str]] = None) -> AppConfig:
         mqtt=mqtt_config,
         state_path=state_path,
         timezone=timezone_name,
+        source_raw=source_str,
+        predator=predator_config,
     )

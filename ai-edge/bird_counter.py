@@ -12,9 +12,14 @@ import numpy as np
 import supervision as sv
 from ultralytics import YOLO
 
-from config import AppConfig, Point2D
+from config import AppConfig, Point2D, resolve_video_source
 from daily_counter import DailyCounterStore
 from mqtt_publisher import VisionMqttPublisher
+from predator_detector import (
+    PredatorAlertPipeline,
+    PredatorDetection,
+    annotate_predator_frame,
+)
 
 TARGET_CLASS_NAME = "bird"
 DEFAULT_FPS = 25.0
@@ -31,10 +36,12 @@ class ProcessingSummary:
     max_track_persistence_frames: int
     line_start: Point2D
     line_end: Point2D
-    output_path: Path
+    output_path: Optional[Path]
     mqtt_messages_published: int
     daily_total_in: int = 0
     daily_total_out: int = 0
+    predator_alerts_triggered: int = 0
+    predator_alerts_published: int = 0
 
 
 def resolve_class_id(model: YOLO, target_class_name: str = TARGET_CLASS_NAME) -> int:
@@ -116,10 +123,12 @@ class BirdLineCounter:
         config: AppConfig,
         mqtt_publisher: VisionMqttPublisher,
         daily_counter: Optional[DailyCounterStore] = None,
+        predator_pipeline: Optional[PredatorAlertPipeline] = None,
     ) -> None:
         self._config = config
         self._mqtt_publisher = mqtt_publisher
         self._daily_counter = daily_counter or mqtt_publisher.counter
+        self._predator_pipeline = predator_pipeline
         self._model = YOLO(config.model_path)
         self._bird_class_id = resolve_class_id(self._model, TARGET_CLASS_NAME)
 
@@ -128,18 +137,20 @@ class BirdLineCounter:
         return self._bird_class_id
 
     def process_video(self) -> ProcessingSummary:
-        """Run bird detection, tracking, line counting, annotation, and MQTT publishing."""
-        source_path = self._config.source_path
-        if not source_path.exists():
-            raise FileNotFoundError(f"Input video not found: {source_path}")
+        """Run bird counting, optional predator alerting, annotation, and MQTT publishing."""
+        source_raw = self._config.source_raw or str(self._config.source_path)
+        capture_source, is_live_stream = resolve_video_source(source_raw)
+        if not is_live_stream and not Path(str(capture_source)).exists():
+            raise FileNotFoundError(f"Input video not found: {capture_source}")
 
-        cap = cv2.VideoCapture(str(source_path))
+        cap = cv2.VideoCapture(capture_source)
         if not cap.isOpened():
-            raise RuntimeError(f"Failed to open input video: {source_path}")
+            raise RuntimeError(f"Failed to open video/camera source: {capture_source}")
 
         writer = None
         frame_idx = 0
         track_frame_counts: Counter[int] = Counter()
+        last_predator_detections: list[PredatorDetection] = []
 
         try:
             width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -150,7 +161,7 @@ class BirdLineCounter:
 
             if width <= 0 or height <= 0:
                 raise RuntimeError(
-                    f"Invalid video dimensions ({width}x{height}) for {source_path}"
+                    f"Invalid video dimensions ({width}x{height}) for {capture_source}"
                 )
 
             # Default virtual line divides the frame vertically at its horizontal center.
@@ -162,11 +173,14 @@ class BirdLineCounter:
                 line_end = (width // 2, height - 1)
 
             output_path = self._config.output_path
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(output_path), fourcc, fps, (width, height))
-            if not writer.isOpened():
-                raise RuntimeError(f"Failed to create output video writer: {output_path}")
+            if output_path is not None:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                writer = cv2.VideoWriter(str(output_path), fourcc, fps, (width, height))
+                if not writer.isOpened():
+                    raise RuntimeError(
+                        f"Failed to create output video writer: {output_path}"
+                    )
 
             line_zone = sv.LineZone(
                 start=sv.Point(x=line_start[0], y=line_start[1]),
@@ -185,9 +199,18 @@ class BirdLineCounter:
                 f"Target class: '{TARGET_CLASS_NAME}' (id={self._bird_class_id})"
             )
             print(
-                f"[AI] Video: {source_path} ({width}x{height} @ {fps:.2f} FPS) -> {output_path}"
+                f"[AI] Source: {capture_source} ({width}x{height} @ {fps:.2f} FPS) "
+                f"-> {output_path if output_path is not None else 'no video file output'}"
             )
             print(f"[AI] Virtual line: {line_start} -> {line_end}")
+            if self._predator_pipeline is not None:
+                print(
+                    f"[AI] Predator alert enabled: model={self._config.predator.model_path} | "
+                    f"conf>={self._config.predator.confidence_threshold} | "
+                    f"frames={self._config.predator.consecutive_frames} | "
+                    f"cooldown={self._config.predator.cooldown_sec}s | "
+                    f"stride={self._config.predator.frame_stride}"
+                )
 
             self._mqtt_publisher.connect()
             prev_line_in = 0
@@ -285,7 +308,19 @@ class BirdLineCounter:
                     frame_idx=frame_idx,
                 )
 
-                writer.write(annotated)
+                if self._predator_pipeline is not None:
+                    stride = max(1, self._config.predator.frame_stride)
+                    if (frame_idx - 1) % stride == 0:
+                        last_predator_detections = self._predator_pipeline.process_frame(
+                            frame
+                        )
+                    if last_predator_detections:
+                        annotated = annotate_predator_frame(
+                            annotated, last_predator_detections
+                        )
+
+                if writer is not None:
+                    writer.write(annotated)
                 if self._daily_counter is not None:
                     self._mqtt_publisher.maybe_publish()
                 else:
@@ -338,6 +373,16 @@ class BirdLineCounter:
                 mqtt_messages_published=self._mqtt_publisher.published_messages,
                 daily_total_in=final_daily_in,
                 daily_total_out=final_daily_out,
+                predator_alerts_triggered=(
+                    self._predator_pipeline.alerts_triggered
+                    if self._predator_pipeline is not None
+                    else 0
+                ),
+                predator_alerts_published=(
+                    self._predator_pipeline.alerts_published
+                    if self._predator_pipeline is not None
+                    else 0
+                ),
             )
         finally:
             cap.release()

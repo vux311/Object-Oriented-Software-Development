@@ -12,18 +12,20 @@ Module demo AI đếm chim bay qua vạch ảo cho hệ thống **SwiftletCare**
 
 ```text
 ai-edge/
-├── main.py             # Điểm vào CLI
-├── bird_counter.py     # Pipeline phát hiện, tracking và đếm chim qua vạch ảo
-├── daily_counter.py    # Quản lý tổng ngày (persist JSON atomic & reset theo Asia/Ho_Chi_Minh)
-├── mqtt_publisher.py   # Module gửi bản tin MQTT tùy chọn (QoS 1, giữ pending khi mất kết nối)
-├── config.py           # Đọc biến môi trường (.env) và tham số dòng lệnh
-├── tests/              # Unit tests cho vision/count
-├── notebooks/          # Notebook Colab huấn luyện model thiên địch (SW-10)
-├── dataset_sources.md  # Báo cáo khảo sát & đánh giá dataset thiên địch
-├── requirements.txt    # Danh sách thư viện Python cần thiết
-├── .env.example        # File cấu hình mẫu (không chứa mật khẩu thật)
-├── .gitignore          # Bỏ qua state/, output/, samples/ khỏi Git
-└── README.md           # Tài liệu hướng dẫn cài đặt & chạy
+├── main.py                # Điểm vào CLI
+├── bird_counter.py        # Pipeline đếm chim qua vạch ảo + tích hợp cảnh báo thiên địch
+├── daily_counter.py       # Quản lý tổng ngày (persist JSON atomic & reset theo Asia/Ho_Chi_Minh)
+├── predator_detector.py   # Model thiên địch (rat/snake/owl), xác nhận 3 frame >= 0.7 & cooldown
+├── media_uploader.py      # Upload ảnh JPEG có bounding box lên POST /api/media/upload (MinIO)
+├── mqtt_publisher.py      # Xuất bản MQTT vision/count và vision/alert (QoS 1)
+├── config.py              # Đọc biến môi trường (.env) và tham số dòng lệnh
+├── tests/                 # Unit tests cho vision/count và vision/alert
+├── notebooks/             # Notebook Colab huấn luyện model thiên địch (SW-10)
+├── dataset_sources.md     # Báo cáo khảo sát & đánh giá dataset thiên địch
+├── requirements.txt       # Danh sách thư viện Python cần thiết
+├── .env.example           # File cấu hình mẫu (không chứa mật khẩu thật)
+├── .gitignore             # Bỏ qua state/, output/, samples/ khỏi Git
+└── README.md              # Tài liệu hướng dẫn cài đặt & chạy
 ```
 
 > **Lưu ý Git:** Không commit các thư mục/tệp `.venv/`, `.env`, `*.pt`, `*.mp4`, `state/`, `output/`, `samples/` lên GitHub (đã được cấu hình trong `.gitignore` và `ai-edge/.gitignore`).
@@ -94,6 +96,16 @@ Các biến môi trường chính:
 | `MQTT_PUBLISH_INTERVAL_SEC` | `30` | Chu kỳ gửi MQTT định kỳ (giây) |
 | `TIMEZONE` | `Asia/Ho_Chi_Minh` | Múi giờ reset tổng đếm chim hàng ngày |
 | `DAILY_STATE_PATH` | `state/daily_count_state.json` | Đường dẫn lưu file trạng thái đếm ngày cục bộ (bị ignore khỏi Git) |
+| `PREDATOR_ALERT_ENABLED` | `false` (`true` trong `.env.example`) | Bật/tắt nhận diện thiên địch & gửi `vision/alert` |
+| `PREDATOR_MODEL_PATH` | `models/predator_best.pt` | Đường dẫn file weights thiên địch (`rat`, `snake`, `owl`) |
+| `PREDATOR_CONFIDENCE_THRESHOLD` | `0.7` | Ngưỡng độ tin cậy tối thiểu để tính frame hợp lệ (`docs/coding-rules.md`) |
+| `PREDATOR_CONSECUTIVE_FRAMES` | `3` | Số frame liên tiếp phải đạt ngưỡng trước khi bắn cảnh báo |
+| `PREDATOR_COOLDOWN_SEC` | `20` | Thời gian nghỉ (giây) giữa 2 cảnh báo cùng loài để chống spam |
+| `PREDATOR_FRAME_STRIDE` | `1` | Chạy model thiên địch mỗi N frame (`1` = song song mọi frame, `2` = luân phiên) |
+| `BACKEND_URL` | *(trống)* | Base URL Backend để gọi `POST {BACKEND_URL}/api/media/upload` |
+| `BACKEND_AUTH_TOKEN` | *(trống)* | JWT/Token tùy chọn gắn vào header `Authorization: Bearer ...` khi upload |
+| `MEDIA_UPLOAD_TIMEOUT_SEC` | `10` | Timeout HTTP (giây) khi upload ảnh lên Backend/MinIO |
+| `PREDATOR_SNAPSHOT_DIR` | `output/alerts` | Thư mục lưu bản sao ảnh snapshot cục bộ (bị ignore khỏi Git) |
 
 ---
 
@@ -139,6 +151,26 @@ python main.py --source .\samples\birds_sample.mp4 --output .\output\birds_count
 
 > Nếu không thể kết nối MQTT Broker, chương trình sẽ **in cảnh báo rõ ràng (`[MQTT][WARNING] ...`) và tiếp tục xử lý video cục bộ bình thường**, không làm gián đoạn quá trình đếm chim.
 
+### 5.4. Chạy Webcam / IP Camera kèm Cảnh báo Thiên địch (`[SW-17]`)
+
+1. Tải trọng số `predator_best.pt` (link Google Drive ở Mục 9) đặt vào `ai-edge/models/predator_best.pt`.
+2. Cấu hình `BACKEND_URL`, `MQTT_BROKER_HOST` trong `ai-edge/.env`, hoặc truyền trực tiếp qua CLI:
+
+```powershell
+# Chạy bằng webcam mặc định (--source 0), không ghi file video để tránh đầy ổ đĩa
+python main.py `
+  --source 0 `
+  --no-save-video `
+  --show `
+  --enable-mqtt `
+  --enable-predator `
+  --predator-model .\models\predator_best.pt `
+  --backend-url http://localhost:3001
+```
+
+- Với **IP Camera (RTSP)**, thay `--source 0` bằng `--source rtsp://user:pass@192.168.1.50:554/stream`.
+- Hệ thống chỉ upload ảnh & bắn `vision/alert` khi phát hiện `rat` / `snake` / `owl` có `confidence >= 0.7` **liên tục trong 3 frame** và không nằm trong thời gian `cooldown` (mặc định 20 giây).
+
 ---
 
 ## 6. Hợp đồng MQTT (`docs/contracts.md` — Mục 2.4)
@@ -161,14 +193,30 @@ python main.py --source .\samples\birds_sample.mp4 --output .\output\birds_count
   - `totalInToday`, `totalOutToday`: tổng số chim vào/ra tích lũy.
   - `ts`: Unix Timestamp tính bằng **giây** (số nguyên).
 
+- **Cảnh báo thiên địch (`[SW-17]`):**
+  - **Upload ảnh:** `POST {BACKEND_URL}/api/media/upload` (`multipart/form-data`, field `file`) → nhận `imageUrl` từ MinIO.
+  - **Topic:** `swiftlet/{houseId}/{zoneId}/{deviceId}/vision/alert` | **QoS:** `1`
+  - **Nhãn hợp lệ (`label`):** `"rat"`, `"snake"`, `"owl"`
+  - **Định dạng JSON:**
+    ```json
+    {
+      "type": "PREDATOR_DETECTED",
+      "label": "rat",
+      "confidence": 0.91,
+      "imageUrl": "http://...",
+      "ts": 1734180035
+    }
+    ```
+
 ---
 
 ## 7. Danh sách tham số CLI (`python main.py --help`)
 
-- `--source <path>`: Đường dẫn video đầu vào.
+- `--source <path|0|rtsp://...>`: Đường dẫn video, chỉ số webcam (`0`), hoặc URL IP camera.
 - `--output <path>`: Đường dẫn lưu video đầu ra (mặc định `output/birds_counted.mp4`).
-- `--model <path>`: File weights YOLO pretrained (mặc định `yolov8n.pt`).
-- `--conf <float>`: Ngưỡng confidence (mặc định `0.25`).
+- `--no-save-video`: Không ghi file video đầu ra (phù hợp khi chạy live webcam/IP camera).
+- `--model <path>`: File weights YOLO đếm chim (mặc định `yolov8n.pt`).
+- `--conf <float>`: Ngưỡng confidence đếm chim (mặc định `0.25`).
 - `--tracker <yaml>`: Cấu hình tracker Ultralytics (mặc định `bytetrack.yaml`).
 - `--line-start x,y`: Điểm đầu của vạch đếm ảo (pixel).
 - `--line-end x,y`: Điểm cuối của vạch đếm ảo (pixel).
@@ -176,10 +224,14 @@ python main.py --source .\samples\birds_sample.mp4 --output .\output\birds_count
 - `--enable-mqtt`: Bật gửi MQTT từ dòng lệnh.
 - `--env-file <path>`: Chỉ định file `.env` tùy chọn.
 - `--state-file <path>`: Chỉ định file JSON lưu trạng thái đếm ngày (mặc định `ai-edge/state/daily_count_state.json`).
+- `--enable-predator`: Bật pipeline phát hiện thiên địch & bắn `vision/alert`.
+- `--predator-model <path>`: Đường dẫn file weights thiên địch (mặc định `models/predator_best.pt`).
+- `--predator-conf <float>`: Ngưỡng confidence cảnh báo thiên địch (mặc định `0.7`).
+- `--backend-url <url>`: Base URL Backend cho endpoint `/api/media/upload`.
 
 ---
 
-## 8. Chạy Unit Tests (`vision/count`)
+## 8. Chạy Unit Tests (`vision/count` & `vision/alert`)
 
 ```powershell
 cd ai-edge
@@ -188,15 +240,14 @@ cd ai-edge
 
 ---
 
-## 9. Trọng số Model Thiên địch (`[SW-10]` — `predator_best.pt`)
+## 9. Trọng số Model Thiên địch (`[SW-10]` & `[SW-17]` — `predator_best.pt`)
 
-Theo `docs/coding-rules.md` (Mục 1.4), file trọng số `.pt` không được commit lên GitHub mà lưu trữ trên Google Drive chung:
+Theo `docs/coding-rules.md` (Mục 1.4), file trọng số `.pt` không được commit lên GitHub mà lưu trữ trên Google Drive chung. Tải về và đặt tại `ai-edge/models/predator_best.pt`:
 
-- **Link tải `predator_best.pt` (Google Drive):** https://drive.google.com/file/d/1m5JUY1y-6mpCG10btzsiC15IQcjDaxuI/view?usp=sharing
+- **Link tải `predator_best.pt` mới nhất (150 epochs — Google Drive):** https://drive.google.com/file/d/1sJyLC3ExmPWZVXU6g84luwWPeLooxxOl/view?usp=sharing
+  - Validation thực tế (`yolov8n.pt`, 150 epochs, `640x640`, NVIDIA L4): `mAP50 = 0.8886`, `mAP50-95 = 0.6416`, `Precision = 0.9255`, `Recall = 0.8384`.
+- **Bản baseline trước đó (50 epochs — Google Drive):** https://drive.google.com/file/d/1m5JUY1y-6mpCG10btzsiC15IQcjDaxuI/view?usp=sharing
+  - Test thực tế (401 ảnh, `yolov8n.pt`, 50 epochs, `640x640`, NVIDIA L4): `mAP50 = 0.8619`, `mAP50-95 = 0.6132`, `Precision = 0.8351`, `Recall = 0.8175` (`rat = 0.9220`, `snake = 0.7219`, `owl = 0.9418`).
 - **Notebook huấn luyện Colab:** `ai-edge/notebooks/sw10_predator_training.ipynb`
 - **Báo cáo nguồn dữ liệu & giấy phép:** `ai-edge/dataset_sources.md`
 - **Lớp phát hiện (`docs/contracts.md` Mục 2.4):** `0: rat`, `1: snake`, `2: owl`
-- **Kết quả đánh giá thực tế trên tập Test (401 ảnh, `yolov8n.pt`, 50 epochs, `640x640`, NVIDIA L4):**
-  - `mAP50`: **`0.8619`** (đạt mục tiêu `>= 0.75`) | `mAP50-95`: `0.6132`
-  - `Precision`: `0.8351` | `Recall`: `0.8175`
-  - Theo lớp (`AP50`): `rat = 0.9220`, `snake = 0.7219`, `owl = 0.9418`

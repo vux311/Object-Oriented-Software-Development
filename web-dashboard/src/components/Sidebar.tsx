@@ -2,10 +2,13 @@
 
 import Link from "next/link";
 import {
+  Bell,
+  Bird,
   Building2,
   ChartLine,
   LayoutDashboard,
   LogOut,
+  Sliders,
   SlidersHorizontal,
 } from "lucide-react";
 import type { SocketConnectionState } from "@/hooks/useSwiftletSocket";
@@ -32,11 +35,28 @@ const navigation = [
     href: "#controls",
     icon: SlidersHorizontal,
   },
+  {
+    label: "Đếm chim",
+    href: "#vision",
+    icon: Bird,
+  },
+  {
+    label: "Cảnh báo",
+    href: "#alerts",
+    icon: Bell,
+    showBadge: true,
+  },
+  {
+    label: "Ngưỡng",
+    href: "#thresholds",
+    icon: Sliders,
+  },
 ];
 
 interface SidebarProps {
   user: UserSummary | null;
   connectionState: SocketConnectionState;
+  unreadAlertsCount?: number;
   onLogout: () => void;
 }
 
@@ -74,6 +94,7 @@ const connectionLabels: Record<
 export default function Sidebar({
   user,
   connectionState,
+  unreadAlertsCount = 0,
   onLogout,
 }: SidebarProps) {
   const connection = connectionLabels[connectionState];
@@ -96,7 +117,10 @@ export default function Sidebar({
               className={`sidebar-link ${index === 0 ? "active" : ""}`}
             >
               <Icon size={19} strokeWidth={1.8} />
-              <span>{item.label}</span>
+              <span className="sidebar-link-label">{item.label}</span>
+              {item.showBadge && unreadAlertsCount > 0 && (
+                <span className="sidebar-badge">{unreadAlertsCount}</span>
+              )}
             </Link>
           );
         })}

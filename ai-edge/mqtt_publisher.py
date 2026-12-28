@@ -10,8 +10,10 @@ import paho.mqtt.client as mqtt
 
 from config import MqttConfig
 from daily_counter import DailyCounterStore, DailyCountSnapshot
+from predator_detector import ALERT_TYPE_PREDATOR, VALID_PREDATOR_LABELS
 
 MQTT_QOS_VISION_COUNT = 1
+MQTT_QOS_VISION_ALERT = 1
 
 
 class VisionMqttPublisher:
@@ -45,6 +47,7 @@ class VisionMqttPublisher:
         self._connected = False
         self._last_publish_monotonic: float = self._monotonic()
         self._published_messages: int = 0
+        self._published_alerts: int = 0
 
         # Fallback session tracking when no DailyCounterStore is attached.
         self._last_total_in: int = 0
@@ -55,12 +58,20 @@ class VisionMqttPublisher:
         return self._config.vision_count_topic
 
     @property
+    def alert_topic(self) -> str:
+        return self._config.vision_alert_topic
+
+    @property
     def is_connected(self) -> bool:
         return self._connected
 
     @property
     def published_messages(self) -> int:
         return self._published_messages
+
+    @property
+    def published_alerts(self) -> int:
+        return self._published_alerts
 
     @property
     def counter(self) -> Optional[DailyCounterStore]:
@@ -161,6 +172,86 @@ class VisionMqttPublisher:
             "totalOutToday": int(total_out),
             "ts": ts_value,
         }
+
+    def build_alert_payload(
+        self,
+        label: str,
+        confidence: float,
+        image_url: str,
+        timestamp_sec: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Build the exact vision/alert JSON payload defined in docs/contracts.md."""
+        normalized_label = str(label).strip().lower()
+        if normalized_label not in VALID_PREDATOR_LABELS:
+            raise ValueError(
+                f"Invalid predator label '{label}'. "
+                f"Expected one of {sorted(VALID_PREDATOR_LABELS)}."
+            )
+
+        conf_value = float(confidence)
+        if not 0.0 <= conf_value <= 1.0:
+            raise ValueError(
+                f"Predator confidence must be in [0, 1], got {confidence}."
+            )
+
+        cleaned_url = str(image_url).strip()
+        if not cleaned_url:
+            raise ValueError("Predator alert imageUrl must be a non-empty string.")
+
+        ts_value = int(self._time() if timestamp_sec is None else timestamp_sec)
+        return {
+            "type": ALERT_TYPE_PREDATOR,
+            "label": normalized_label,
+            "confidence": round(conf_value, 4),
+            "imageUrl": cleaned_url,
+            "ts": ts_value,
+        }
+
+    def publish_predator_alert(
+        self,
+        label: str,
+        confidence: float,
+        image_url: str,
+        timestamp_sec: Optional[int] = None,
+    ) -> bool:
+        """Publish a PREDATOR_DETECTED alert to vision/alert with QoS 1."""
+        payload = self.build_alert_payload(
+            label=label,
+            confidence=confidence,
+            image_url=image_url,
+            timestamp_sec=timestamp_sec,
+        )
+
+        if not self._config.enabled or self._client is None or not self._connected:
+            print(
+                f"[MQTT][WARNING] MQTT not connected; cannot publish predator alert "
+                f"for '{payload['label']}' to '{self.alert_topic}'."
+            )
+            return False
+
+        payload_json = json.dumps(payload)
+        try:
+            info = self._client.publish(
+                topic=self.alert_topic,
+                payload=payload_json,
+                qos=MQTT_QOS_VISION_ALERT,
+            )
+            if info.rc != mqtt.MQTT_ERR_SUCCESS:
+                print(
+                    f"[MQTT][WARNING] Predator alert publish returned error code {info.rc} "
+                    f"for topic '{self.alert_topic}'."
+                )
+                return False
+
+            self._published_alerts += 1
+            print(f"[MQTT] Published alert to {self.alert_topic}: {payload_json}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"[MQTT][WARNING] Failed to publish predator alert to "
+                f"'{self.alert_topic}': {exc}."
+            )
+            return False
 
     def record_crossing(self, delta_in: int, delta_out: int) -> Optional[DailyCountSnapshot]:
         """Record new crossing events into the attached DailyCounterStore."""
